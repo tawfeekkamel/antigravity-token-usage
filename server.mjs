@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import crypto from 'node:crypto';
@@ -18,8 +19,8 @@ const PLUGIN_ROOT = fs.existsSync(path.join(__dirname, 'plugin.json'))
   ? __dirname
   : path.resolve(__dirname, '..');
 
-export const APP_VERSION = '1.4.0';
-export const ROUTER_API_VERSION = 1;
+export const APP_VERSION = '1.4.1';
+export const ROUTER_API_VERSION = 2;
 
 const REPO_SLUG = 'tawfeekkamel/antigravity-token-usage';
 const RELEASE_BUNDLE_ASSET = 'token-usage-bundle.json.gz';
@@ -446,6 +447,118 @@ export async function handleGetSummary(args = {}) {
   };
 }
 
+const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const MAX_EXPORT_BYTES = 12 * 1024 * 1024;
+
+function decodeExportPayload(kind, dataBase64, text) {
+  if (kind === 'png') {
+    const clean = String(dataBase64 || '').replace(/^data:image\/png;base64,/i, '');
+    const buf = Buffer.from(clean, 'base64');
+    if (buf.length < 24 || buf.length > MAX_EXPORT_BYTES || !buf.subarray(0, 8).equals(PNG_MAGIC)) {
+      throw new Error('Invalid PNG payload');
+    }
+    return buf;
+  }
+  const buf = Buffer.from(String(text ?? ''), 'utf8');
+  if (buf.length > MAX_EXPORT_BYTES) {
+    throw new Error('Export payload too large');
+  }
+  return buf;
+}
+
+export async function handleSaveExportFile(args = {}) {
+  try {
+    const rawName = path.basename(String(args.filename || '').trim());
+    if (!/^[A-Za-z0-9._-]{1,120}\.(png|csv)$/i.test(rawName)) {
+      throw new Error('Invalid export filename (only .png or .csv allowed)');
+    }
+    const kind = rawName.toLowerCase().endsWith('.png') ? 'png' : 'csv';
+    const buf = decodeExportPayload(kind, args.dataBase64, args.text);
+
+    const downloadsDir = path.resolve(path.join(os.homedir(), 'Downloads'));
+    fs.mkdirSync(downloadsDir, { recursive: true });
+    const dest = path.resolve(downloadsDir, rawName);
+    if (!dest.startsWith(downloadsDir + path.sep)) {
+      throw new Error('Unsafe export path');
+    }
+    const tmp = `${dest}.tmp-${process.pid}`;
+    fs.writeFileSync(tmp, buf);
+    fs.renameSync(tmp, dest);
+
+    return {
+      content: [{ type: 'text', text: `Saved ${dest}` }],
+      structuredContent: {
+        ok: true,
+        savedPath: dest,
+        fileName: rawName,
+        downloadsDir,
+        bytes: buf.length,
+      },
+    };
+  } catch (err) {
+    return {
+      content: [{ type: 'text', text: `Save failed: ${err?.message || err}` }],
+      structuredContent: {
+        ok: false,
+        error: err?.message || String(err),
+      },
+    };
+  }
+}
+
+export async function handleCopyToClipboard(args = {}) {
+  const kind = args.kind === 'png' ? 'png' : 'text';
+  let tmpPath = '';
+  try {
+    const buf = decodeExportPayload(kind, args.dataBase64, args.text);
+    const ext = kind === 'png' ? '.png' : '.txt';
+    tmpPath = path.join(os.tmpdir(), `ag-token-clip-${process.pid}-${Date.now()}${ext}`);
+    fs.writeFileSync(tmpPath, buf);
+
+    const env = { ...process.env, AG_CLIP_FILE: tmpPath };
+    if (process.platform === 'win32') {
+      const psCmd =
+        kind === 'png'
+          ? 'Add-Type -AssemblyName System.Windows.Forms; Add-Type -AssemblyName System.Drawing; $img = [System.Drawing.Image]::FromFile($env:AG_CLIP_FILE); [System.Windows.Forms.Clipboard]::SetImage($img); $img.Dispose()'
+          : 'Add-Type -AssemblyName System.Windows.Forms; $txt = [System.IO.File]::ReadAllText($env:AG_CLIP_FILE, [System.Text.Encoding]::UTF8); [System.Windows.Forms.Clipboard]::SetText($txt)';
+      await execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-STA', '-Command', psCmd], {
+        env,
+        timeout: 12000,
+      });
+    } else if (process.platform === 'darwin') {
+      if (kind === 'png') {
+        await execFileAsync(
+          'osascript',
+          ['-e', 'set the clipboard to (read (POSIX file (system attribute "AG_CLIP_FILE")) as «class PNGf»)'],
+          { env, timeout: 10000 }
+        );
+      } else {
+        await execFileAsync('sh', ['-c', 'pbcopy < "$AG_CLIP_FILE"'], { env, timeout: 10000 });
+      }
+    } else {
+      const cmd =
+        kind === 'png'
+          ? 'if command -v wl-copy >/dev/null 2>&1; then wl-copy --type image/png < "$AG_CLIP_FILE"; elif command -v xclip >/dev/null 2>&1; then xclip -selection clipboard -t image/png -i "$AG_CLIP_FILE"; else exit 1; fi'
+          : 'if command -v wl-copy >/dev/null 2>&1; then wl-copy < "$AG_CLIP_FILE"; elif command -v xclip >/dev/null 2>&1; then xclip -selection clipboard -i "$AG_CLIP_FILE"; elif command -v xsel >/dev/null 2>&1; then xsel --clipboard --input < "$AG_CLIP_FILE"; else exit 1; fi';
+      await execFileAsync('sh', ['-c', cmd], { env, timeout: 10000 });
+    }
+
+    return {
+      content: [{ type: 'text', text: kind === 'png' ? 'PNG copied to OS clipboard.' : 'Text copied to OS clipboard.' }],
+      structuredContent: { ok: true, kind },
+    };
+  } catch (err) {
+    return {
+      content: [{ type: 'text', text: `Clipboard copy failed: ${err?.message || err}` }],
+      structuredContent: { ok: false, kind, error: err?.message || String(err) },
+    };
+  } finally {
+    if (tmpPath) {
+      try { fs.unlinkSync(tmpPath); } catch {}
+    }
+  }
+}
+
 // Entrypoint bootstrap (skipped when dynamically re-imported with ?hot=1)
 if (!IS_HOT_MODULE) {
   let active = {
@@ -458,6 +571,8 @@ if (!IS_HOT_MODULE) {
     handleCheckUpdates,
     handleInstallUpdate,
     handleGetSummary,
+    handleSaveExportFile,
+    handleCopyToClipboard,
   };
   let lastServedUiHash = active.readAppHtml().hash;
 
@@ -654,6 +769,46 @@ if (!IS_HOT_MODULE) {
         };
       }
     }
+  );
+
+  // 3e. App-only native Downloads saver (bypasses sandboxed iframe <a download> blocks for Share Card PNG & CSV)
+  server.registerTool(
+    'save_export_file',
+    {
+      title: 'Save Export File',
+      description: 'Saves a Share Card PNG or CSV export directly into the user Downloads folder.',
+      inputSchema: {
+        filename: z.string().regex(/^[A-Za-z0-9._-]{1,120}\.(png|csv)$/i),
+        dataBase64: z.string().optional(),
+        text: z.string().optional(),
+      },
+      _meta: {
+        ui: {
+          visibility: ['app'],
+        },
+      },
+    },
+    async (args = {}) => active.handleSaveExportFile(args)
+  );
+
+  // 3f. App-only native OS clipboard helper (bypasses sandboxed iframe clipboard blocks for Share Card PNG & text)
+  server.registerTool(
+    'copy_to_clipboard',
+    {
+      title: 'Copy to Clipboard',
+      description: 'Copies a Share Card PNG or summary text post directly to the local OS clipboard.',
+      inputSchema: {
+        kind: z.enum(['png', 'text']),
+        dataBase64: z.string().optional(),
+        text: z.string().optional(),
+      },
+      _meta: {
+        ui: {
+          visibility: ['app'],
+        },
+      },
+    },
+    async (args = {}) => active.handleCopyToClipboard(args)
   );
 
   // 4. Text-only summary tool for quick model Q&A without opening the side pane

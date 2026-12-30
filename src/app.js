@@ -603,8 +603,8 @@ function applyData(payload) {
     autoReloadNotifiedVersion = payload.diskVersion;
     triggerAutoReloadFn({
       targetVersion: payload.diskVersion,
-      currentVersion: payload.version || '1.4.0',
-      titleHtml: `<strong style="color:var(--accent);">Update v${esc(payload.diskVersion)} is already installed on disk</strong> <span class="label-muted">(running v${esc(payload.version || '1.4.0')})</span>`,
+      currentVersion: payload.version || '1.4.1',
+      titleHtml: `<strong style="color:var(--accent);">Update v${esc(payload.diskVersion)} is already installed on disk</strong> <span class="label-muted">(running v${esc(payload.version || '1.4.1')})</span>`,
       releaseUrl: `${payload.repoUrl || 'https://github.com/tawfeekkamel/antigravity-token-usage'}/releases`,
     });
   }
@@ -2142,7 +2142,7 @@ function openDetailModal(c) {
   document.getElementById('detailModal').classList.remove('hidden');
 }
 
-function exportCsv() {
+async function exportCsv(app) {
   const rows = getFilteredConvs(false);
   const header = [
     'conversation_id',
@@ -2189,10 +2189,30 @@ function exportCsv() {
         .join(',');
     }),
   ];
-  const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+  const csvText = lines.join('\n');
+  const filename = `antigravity-token-usage-${new Date().toISOString().slice(0, 10)}.csv`;
+
+  // Prefer native local MCP file save (sandboxed iframes often block <a download>)
+  if (app?.getHostCapabilities()?.serverTools) {
+    try {
+      const res = await app.callServerTool({ name: 'save_export_file', arguments: { filename, text: csvText } });
+      if (res?.structuredContent?.ok && res.structuredContent.savedPath) {
+        const btn = document.getElementById('exportCsvBtn');
+        if (btn) {
+          const prev = btn.textContent;
+          btn.textContent = 'Saved to Downloads!';
+          btn.title = res.structuredContent.savedPath;
+          setTimeout(() => { btn.textContent = prev; }, 2200);
+        }
+        return;
+      }
+    } catch {}
+  }
+
+  const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8;' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
-  a.download = `antigravity-token-usage-${new Date().toISOString().slice(0, 10)}.csv`;
+  a.download = filename;
   a.click();
   URL.revokeObjectURL(a.href);
 }
@@ -2730,7 +2750,7 @@ function initStaticControls(app) {
     state.showAllConvs = true;
     renderDetailedConversations();
   });
-  document.getElementById('exportCsvBtn').addEventListener('click', exportCsv);
+  document.getElementById('exportCsvBtn').addEventListener('click', () => exportCsv(app));
   document.getElementById('shareCardBtn').addEventListener('click', openShareModal);
 
   // Global delegated trigger for Pricing Table & Assumptions modal
@@ -2818,10 +2838,37 @@ function initStaticControls(app) {
 
   document.getElementById('shareDownloadBtn').addEventListener('click', async () => {
     if (!lastShareCanvas || !lastShareStats || lastShareStats.isEmpty) return;
+    const dlBtn = document.getElementById('shareDownloadBtn');
     const filename =
       state.share.mode === 'wrapped'
         ? `antigravity-wrapped-${state.share.year || '2026'}.png`
         : `antigravity-token-usage-${(state.selectedPeriod || state.range || 'all').replace(/[^a-z0-9_-]/gi, '-')}.png`;
+    const dataUrl = lastShareCanvas.toDataURL('image/png');
+
+    // 1. Prefer native local MCP file save to ~/Downloads (works reliably inside sandboxed iframes)
+    if (app.getHostCapabilities()?.serverTools) {
+      dlBtn.disabled = true;
+      dlBtn.textContent = 'Saving...';
+      try {
+        const res = await app.callServerTool({
+          name: 'save_export_file',
+          arguments: { filename, dataBase64: dataUrl },
+        });
+        const sc = res?.structuredContent;
+        if (sc?.ok && sc.savedPath) {
+          setShareStatus(`Saved PNG to ${sc.savedPath}`);
+          return;
+        }
+        if (sc?.error) throw new Error(sc.error);
+      } catch {
+        // Older server session without save_export_file — fall through to browser download
+      } finally {
+        dlBtn.disabled = false;
+        dlBtn.textContent = 'Download PNG';
+      }
+    }
+
+    // 2. Browser fallback outside Antigravity MCP host
     try {
       const blob = await canvasToPngBlob(lastShareCanvas);
       const url = URL.createObjectURL(blob);
@@ -2830,10 +2877,10 @@ function initStaticControls(app) {
       a.download = filename;
       a.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
-      setShareStatus(`Downloaded ${filename}`);
+      setShareStatus(`Downloaded ${filename} (if blocked by sandbox, restart token-usage MCP server to enable direct Downloads saving)`);
     } catch {
       const a = document.createElement('a');
-      a.href = lastShareCanvas.toDataURL('image/png');
+      a.href = dataUrl;
       a.download = filename;
       a.click();
       setShareStatus(`Downloaded ${filename}`);
@@ -2842,19 +2889,40 @@ function initStaticControls(app) {
 
   document.getElementById('shareCopyImgBtn').addEventListener('click', async () => {
     if (!lastShareCanvas || !lastShareStats || lastShareStats.isEmpty) return;
+    const cpBtn = document.getElementById('shareCopyImgBtn');
+    // 1. Try browser Clipboard API first
     try {
-      if (!navigator.clipboard || typeof navigator.clipboard.write !== 'function' || typeof ClipboardItem === 'undefined') {
-        throw new Error('Clipboard image API unavailable');
+      if (navigator.clipboard && typeof navigator.clipboard.write === 'function' && typeof ClipboardItem !== 'undefined') {
+        const blob = await canvasToPngBlob(lastShareCanvas);
+        await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+        setShareStatus('PNG image copied to clipboard! Paste directly into X, Discord, Reddit, or Slack.');
+        return;
       }
-      const blob = await canvasToPngBlob(lastShareCanvas);
-      await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
-      setShareStatus('PNG image copied to clipboard! Paste directly into X, Discord, Reddit, or Slack.');
-    } catch {
-      setShareStatus(
-        'Clipboard image blocked by host — use Download PNG or right-click the preview image to copy.',
-        true
-      );
+    } catch {}
+
+    // 2. Fallback to native OS clipboard via local MCP server tool (bypasses iframe sandbox blocks)
+    if (app.getHostCapabilities()?.serverTools) {
+      cpBtn.disabled = true;
+      cpBtn.textContent = 'Copying...';
+      try {
+        const res = await app.callServerTool({
+          name: 'copy_to_clipboard',
+          arguments: { kind: 'png', dataBase64: lastShareCanvas.toDataURL('image/png') },
+        });
+        if (res?.structuredContent?.ok) {
+          setShareStatus('PNG image copied to clipboard! Press Ctrl+V / Cmd+V anywhere to paste.');
+          return;
+        }
+      } catch {} finally {
+        cpBtn.disabled = false;
+        cpBtn.textContent = 'Copy Image';
+      }
     }
+
+    setShareStatus(
+      'Clipboard image blocked by iframe sandbox — click Download PNG or restart the token-usage MCP server to enable native clipboard.',
+      true
+    );
   });
 
   document.getElementById('shareCopyTextBtn').addEventListener('click', async () => {
@@ -2870,14 +2938,24 @@ function initStaticControls(app) {
         setShareStatus('Summary text post copied to clipboard!');
         return;
       }
-      throw new Error('writeText unavailable');
-    } catch {
-      if (fallbackCopyText(post)) {
-        setShareStatus('Summary text post copied to clipboard!');
-      } else {
-        setShareStatus('Clipboard text blocked by host — please allow clipboard access or use Download PNG.', true);
-      }
+    } catch {}
+    if (fallbackCopyText(post)) {
+      setShareStatus('Summary text post copied to clipboard!');
+      return;
     }
+    if (app.getHostCapabilities()?.serverTools) {
+      try {
+        const res = await app.callServerTool({
+          name: 'copy_to_clipboard',
+          arguments: { kind: 'text', text: post },
+        });
+        if (res?.structuredContent?.ok) {
+          setShareStatus('Summary text post copied to clipboard!');
+          return;
+        }
+      } catch {}
+    }
+    setShareStatus('Clipboard text blocked by host — use Download PNG instead.', true);
   });
 
   // Live Refresh MCP tool
@@ -3061,7 +3139,7 @@ function initStaticControls(app) {
         const pendingVer = info.pendingVersion || info.diskVersion || info.latestVersion || 'latest';
         triggerAutoReloadFn({
           targetVersion: pendingVer,
-          currentVersion: info.currentVersion || '1.4.0',
+          currentVersion: info.currentVersion || '1.4.1',
           titleHtml: `<strong style="color:var(--accent);">Update v${esc(pendingVer)} is already installed</strong> <span class="label-muted">(running v${esc(info.currentVersion)})</span>`,
           releaseUrl: relUrl,
         });
@@ -3096,7 +3174,7 @@ function initStaticControls(app) {
             document.getElementById('versionBadge').textContent = `v${ver}`;
             triggerAutoReloadFn({
               targetVersion: ver,
-              currentVersion: info.currentVersion || '1.4.0',
+              currentVersion: info.currentVersion || '1.4.1',
               titleHtml: `<strong style="color:var(--success);">Updated to v${esc(ver)}!</strong> <span class="label-muted">(via ${esc(up.method || 'auto')})</span>`,
               releaseUrl: relUrl,
             });
@@ -3111,7 +3189,7 @@ function initStaticControls(app) {
       } else {
         banner.style.borderColor = 'var(--success)';
         banner.innerHTML = `
-          <div><strong style="color:var(--success);">Up to date</strong> <span class="label-muted">(v${esc(info.currentVersion || '1.4.0')} is the latest release)</span></div>
+          <div><strong style="color:var(--success);">Up to date</strong> <span class="label-muted">(v${esc(info.currentVersion || '1.4.1')} is the latest release)</span></div>
           <div style="display:flex;gap:6px;align-items:center;">
             <button id="openRelBtn" class="btn">Releases</button>
             <button id="closeBannerBtn" class="btn">&times;</button>
@@ -3174,7 +3252,7 @@ function setLoadingState(message, isError = false) {
 }
 
 // Connect via MCP Apps SDK
-const app = new App({ name: 'Token Usage', version: '1.4.0' }, {});
+const app = new App({ name: 'Token Usage', version: '1.4.1' }, {});
 initStaticControls(app);
 
 app.ontoolinput = () => {
