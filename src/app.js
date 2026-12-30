@@ -10,7 +10,83 @@ let reloadCountdownTimer = null;
 let autoReloadNotifiedVersion = null;
 let triggerAutoReloadFn = null;
 
+const STORAGE_KEY = 'ag_token_usage_ui_v2';
+
+const DEFAULT_CUSTOM = {
+  drawerOpen: true,
+  density: 'balanced', // 'balanced' | 'compact'
+  timelineType: 'stacked', // 'stacked' | 'area' | 'line' | 'heatmap'
+  compositionType: 'orbital', // 'orbital' | 'donut' | 'treemap' | 'strip'
+  breakdownType: 'bars', // 'bars' | 'table'
+  widgets: {
+    kpis: true,
+    timeline: true,
+    composition: true,
+    thinking: true,
+    projects: true,
+    models: false,
+    conversations: false,
+  },
+};
+
+const WIDGET_META = [
+  { id: 'kpis', label: 'KPI Summary' },
+  { id: 'timeline', label: 'Usage Timeline' },
+  { id: 'composition', label: 'Token Composition' },
+  { id: 'thinking', label: 'Thinking Share' },
+  { id: 'projects', label: 'Usage by Project' },
+  { id: 'models', label: 'Usage by Model' },
+  { id: 'conversations', label: 'Conversations Explorer' },
+];
+
+function loadPrefs() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function savePrefs(showNotice = false) {
+  try {
+    localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({
+        face: state.face,
+        custom: state.custom,
+      })
+    );
+  } catch {
+    // Sandboxed iframe storage may be unavailable — fail silently.
+  }
+  if (showNotice) {
+    const el = document.getElementById('savedNotice');
+    if (el) {
+      el.classList.remove('hidden');
+      clearTimeout(savedNoticeTimer);
+      savedNoticeTimer = setTimeout(() => el.classList.add('hidden'), 1400);
+    }
+  }
+}
+
+const savedPrefs = loadPrefs();
+let savedNoticeTimer = null;
+
 const state = {
+  face: ['simple', 'customizable', 'detailed'].includes(savedPrefs?.face)
+    ? savedPrefs.face
+    : 'detailed',
+  custom: {
+    ...DEFAULT_CUSTOM,
+    ...(savedPrefs?.custom || {}),
+    widgets: {
+      ...DEFAULT_CUSTOM.widgets,
+      ...(savedPrefs?.custom?.widgets || {}),
+    },
+  },
   range: 'all',
   session: 'all',
   project: 'all',
@@ -43,7 +119,7 @@ const esc = (s) =>
     "'": '&#39;',
   }[c]));
 
-const SERIES_COLORS = ['var(--c1)', 'var(--c2)', 'var(--c3)', 'var(--c4)', 'var(--c5)', 'var(--c6)'];
+const SERIES_COLORS = ['var(--c1)', 'var(--c4)', 'var(--c3)', 'var(--c2)', 'var(--c5)', 'var(--c6)'];
 
 const prettyModel = (m) => {
   if (m === 'legacy-pb-estimated') return 'Legacy .pb (Estimated from UI steps)';
@@ -55,6 +131,7 @@ const prettyModel = (m) => {
 let allDays = [];
 let maxDay = '';
 let minDay = '';
+let lastRenderWidth = 0;
 
 function shiftDays(isoDate, delta) {
   const dt = new Date(isoDate + 'T00:00:00Z');
@@ -92,29 +169,30 @@ function getFilteredBuckets(opts = {}) {
   if (!DATA) return [];
   const projTarget = state.project !== 'all' ? state.project.toLowerCase() : null;
 
-  return DATA.buckets.filter((b) => {
-    const [convIdx, day, model] = b;
-    const c = DATA.convs[convIdx];
-    if (!c) return false;
-    const sub = c[2];
-    const isEst = c[11];
-    const proj = c[12] || 'No Project / General';
-
-    if (!state.includeLegacy && isEst === 1) return false;
-    if (!dayInRange(day)) return false;
-    if (!ignorePeriod && !matchesPeriod(day)) return false;
-    if (state.session === 'main' && sub === 1) return false;
-    if (state.session === 'sub' && sub === 0) return false;
-    if (!ignoreProject && projTarget && proj.toLowerCase() !== projTarget) return false;
-    if (!ignoreModel && state.model !== 'all' && model !== state.model) return false;
-    if (!ignoreConv && !matchesConvFocus(c)) return false;
-    return true;
-  });
+  const out = [];
+  const convs = DATA.convs;
+  const buckets = DATA.buckets;
+  for (let i = 0; i < buckets.length; i++) {
+    const b = buckets[i];
+    const c = convs[b[0]];
+    if (!c) continue;
+    if (!state.includeLegacy && c[11] === 1) continue;
+    const day = b[1];
+    if (!dayInRange(day)) continue;
+    if (!ignorePeriod && !matchesPeriod(day)) continue;
+    if (state.session === 'main' && c[2] === 1) continue;
+    if (state.session === 'sub' && c[2] === 0) continue;
+    if (!ignoreProject && projTarget && (c[12] || 'No Project / General').toLowerCase() !== projTarget) continue;
+    if (!ignoreModel && state.model !== 'all' && b[2] !== state.model) continue;
+    if (!ignoreConv && !matchesConvFocus(c)) continue;
+    out.push(b);
+  }
+  return out;
 }
 
-function getFilteredConvs(ignoreConv = false) {
+function getFilteredConvs(ignoreConv = false, ignoreSearch = false) {
   if (!DATA) return [];
-  const q = state.search.trim().toLowerCase();
+  const q = ignoreSearch ? '' : state.search.trim().toLowerCase();
   const projTarget = state.project !== 'all' ? state.project.toLowerCase() : null;
 
   return DATA.convs.filter((c) => {
@@ -149,6 +227,163 @@ function getFilteredConvs(ignoreConv = false) {
   });
 }
 
+// Single-pass summary aggregation (reused by KPIs, Orbital Dial, Composition, Thinking Share)
+function summarizeBuckets(buckets, convs) {
+  let inp = 0, cr = 0, out = 0, think = 0, steps = 0;
+  let exactTot = 0, estTot = 0, mainTok = 0, subTok = 0;
+  const projTotals = {};
+  for (let i = 0; i < buckets.length; i++) {
+    const b = buckets[i];
+    const c = DATA.convs[b[0]];
+    const tot = b[3] + b[4] + b[5];
+    inp += b[3];
+    cr += b[4];
+    out += b[5];
+    think += b[6];
+    steps += b[7];
+    if (c) {
+      if (c[11] === 1) estTot += tot;
+      else exactTot += tot;
+      if (c[2] === 1) subTok += tot;
+      else mainTok += tot;
+      const p = c[12] || 'No Project / General';
+      projTotals[p] = (projTotals[p] || 0) + tot;
+    }
+  }
+  const totalIn = inp + cr;
+  const total = totalIn + out;
+  const hitNum = totalIn > 0 ? (cr / totalIn) * 100 : 0;
+  const thinkNum = out > 0 ? (think / out) * 100 : 0;
+  let topProj = null;
+  for (const [k, v] of Object.entries(projTotals)) {
+    if (!topProj || v > topProj[1]) topProj = [k, v];
+  }
+  let exactConvs = 0, estConvs = 0;
+  for (let i = 0; i < convs.length; i++) {
+    if (convs[i][11] === 1) estConvs++;
+    else exactConvs++;
+  }
+  return {
+    inp,
+    cr,
+    out,
+    think,
+    visibleOut: Math.max(0, out - think),
+    steps,
+    totalIn,
+    total,
+    exactTot,
+    estTot,
+    mainTok,
+    subTok,
+    hitNum,
+    hitPct: hitNum.toFixed(1),
+    thinkNum,
+    thinkPct: thinkNum.toFixed(1),
+    topProj,
+    exactConvs,
+    estConvs,
+  };
+}
+
+function groupTimeline(buckets, isMonthly) {
+  const map = {};
+  for (let i = 0; i < buckets.length; i++) {
+    const b = buckets[i];
+    const d = b[1];
+    if (!d || d === 'unknown') continue;
+    const c = DATA.convs[b[0]];
+    const key = isMonthly ? d.slice(0, 7) : d;
+    let row = map[key];
+    if (!row) {
+      row = { key, inp: 0, cr: 0, out: 0, think: 0, steps: 0, exactTot: 0, estTot: 0 };
+      map[key] = row;
+    }
+    const tot = b[3] + b[4] + b[5];
+    row.inp += b[3];
+    row.cr += b[4];
+    row.out += b[5];
+    row.think += b[6];
+    row.steps += b[7];
+    if (c && c[11] === 1) row.estTot += tot;
+    else row.exactTot += tot;
+  }
+  return {
+    map,
+    rows: Object.values(map).sort((a, b) => a.key.localeCompare(b.key)),
+  };
+}
+
+function groupProjects() {
+  const scoped = getFilteredBuckets({ ignoreProject: true, ignoreConv: true });
+  const map = {};
+  let grand = 0;
+  for (let i = 0; i < scoped.length; i++) {
+    const b = scoped[i];
+    const c = DATA.convs[b[0]];
+    if (!c) continue;
+    const p = c[12] || 'No Project / General';
+    let row = map[p];
+    if (!row) {
+      row = {
+        project: p,
+        inp: 0,
+        cr: 0,
+        out: 0,
+        steps: 0,
+        total: 0,
+        mainIds: new Set(),
+        subIds: new Set(),
+        exactTot: 0,
+        estTot: 0,
+      };
+      map[p] = row;
+    }
+    const tot = b[3] + b[4] + b[5];
+    row.inp += b[3];
+    row.cr += b[4];
+    row.out += b[5];
+    row.steps += b[7];
+    row.total += tot;
+    if (c[2] === 1) row.subIds.add(c[0]);
+    else row.mainIds.add(c[0]);
+    if (c[11] === 1) row.estTot += tot;
+    else row.exactTot += tot;
+    grand += tot;
+  }
+  return {
+    rows: Object.values(map).sort((a, b) => b.total - a.total),
+    grand,
+  };
+}
+
+function groupModels() {
+  const scoped = getFilteredBuckets({ ignoreModel: true });
+  const map = {};
+  let grand = 0;
+  for (let i = 0; i < scoped.length; i++) {
+    const b = scoped[i];
+    const c = DATA.convs[b[0]];
+    const m = b[2];
+    let row = map[m];
+    if (!row) {
+      row = { model: m, inp: 0, cr: 0, out: 0, steps: 0, total: 0, isEst: c ? c[11] : 0 };
+      map[m] = row;
+    }
+    const tot = b[3] + b[4] + b[5];
+    row.inp += b[3];
+    row.cr += b[4];
+    row.out += b[5];
+    row.steps += b[7];
+    row.total += tot;
+    grand += tot;
+  }
+  return {
+    rows: Object.values(map).sort((a, b) => b.total - a.total),
+    grand,
+  };
+}
+
 function applyData(payload) {
   if (!payload || !Array.isArray(payload.buckets)) return;
   DATA = payload;
@@ -168,7 +403,6 @@ function applyData(payload) {
   maxDay = allDays[allDays.length - 1] || new Date().toISOString().slice(0, 10);
   minDay = allDays[0] || '';
 
-  // Populate project dropdown sorted by total tokens
   const ps = document.getElementById('projectSelect');
   const projTotals = {};
   for (const c of DATA.convs) {
@@ -180,13 +414,11 @@ function applyData(payload) {
     '<option value="all">All Projects</option>' +
     sortedProjs.map((p) => `<option value="${esc(p)}">${esc(p)} (${fmtCompact(projTotals[p])})</option>`).join('');
 
-  // Match initial project case-insensitively if passed by model
   if (state.project !== 'all') {
     const match = sortedProjs.find((p) => p.toLowerCase() === state.project.toLowerCase());
     if (match) state.project = match;
   }
 
-  // Populate model dropdown
   const ms = document.getElementById('modelSelect');
   const modelTotals = {};
   for (const b of DATA.buckets) {
@@ -199,7 +431,7 @@ function applyData(payload) {
 
   document.getElementById('legacyToggle').checked = state.includeLegacy;
   document.getElementById('legacyToggleLabel').textContent =
-    `Include Legacy .pb Est. (${DATA.meta.legacyPbSessions} older chats)`;
+    `Include Legacy .pb Est. (${DATA.meta.legacyPbSessions})`;
 
   if (payload.version) {
     document.getElementById('versionBadge').textContent = `v${payload.version}`;
@@ -213,21 +445,21 @@ function applyData(payload) {
     autoReloadNotifiedVersion = payload.diskVersion;
     triggerAutoReloadFn({
       targetVersion: payload.diskVersion,
-      currentVersion: payload.version || '1.2.2',
-      titleHtml: `<strong style="color:var(--accent);">Update v${esc(payload.diskVersion)} is already installed on disk</strong> <span class="label-muted">(running v${esc(payload.version || '1.2.2')})</span>`,
+      currentVersion: payload.version || '1.3.0',
+      titleHtml: `<strong style="color:var(--accent);">Update v${esc(payload.diskVersion)} is already installed on disk</strong> <span class="label-muted">(running v${esc(payload.version || '1.3.0')})</span>`,
       releaseUrl: `${payload.repoUrl || 'https://github.com/tawfeekkamel/antigravity-token-usage'}/releases`,
     });
   }
 
   document.getElementById('subtitle').textContent =
-    `${minDay} to ${maxDay} · ${DATA.meta.projectCount || sortedProjs.length} projects · ${DATA.meta.exactSessions} exact sessions (${fmtInt(DATA.meta.uniqueExactCalls)} deduplicated calls) + ${DATA.meta.legacyPbSessions} legacy .pb chats`;
+    `${minDay} to ${maxDay} · ${DATA.meta.projectCount || sortedProjs.length} projects · ${DATA.meta.exactSessions} exact (${fmtInt(DATA.meta.uniqueExactCalls)} calls) + ${DATA.meta.legacyPbSessions} legacy`;
 
   const fallbackNote = DATA.meta.transcriptFallbackSessions > 0
     ? ` (${DATA.meta.transcriptFallbackSessions} via transcript.jsonl fallback)`
     : '';
   document.getElementById('footerNote').innerHTML = `
-    <div><strong>Sources (100% local, read-only):</strong> <span class="mono">conversations/*.db</span> + <span class="mono">transcript.jsonl</span> fallback${fallbackNote} across <span class="mono">~/.gemini/antigravity</span> &amp; <span class="mono">antigravity-cli</span> (${fmtInt(DATA.meta.dedupedCalls)} forked duplicate calls removed by API response ID).</div>
-    <div><strong>Legacy chats:</strong> ${DATA.meta.legacyPbSessions} encrypted <span class="mono">.pb</span> chats (${fmtInt(DATA.meta.legacyPbUiSteps)} UI steps) estimated at ~${fmtInt(DATA.meta.calibTokensPerUiStep)} tokens/UI step from your own exact chats. Scanned: ${DATA.generatedAt ? DATA.generatedAt.replace('T', ' ').slice(0, 19) + ' UTC' : '—'}.</div>
+    <div><strong>100% local, read-only:</strong> <span class="mono">conversations/*.db</span> + <span class="mono">transcript.jsonl</span> fallback${fallbackNote} (${fmtInt(DATA.meta.dedupedCalls)} forked duplicate calls deduplicated by API response ID).</div>
+    <div><strong>Legacy chats:</strong> ${DATA.meta.legacyPbSessions} encrypted <span class="mono">.pb</span> chats (${fmtInt(DATA.meta.legacyPbUiSteps)} UI steps) estimated at ~${fmtInt(DATA.meta.calibTokensPerUiStep)} tokens/UI step. Scanned: ${DATA.generatedAt ? DATA.generatedAt.replace('T', ' ').slice(0, 19) + ' UTC' : '—'}.</div>
   `;
 
   document.getElementById('loadingBox').classList.add('hidden');
@@ -235,10 +467,34 @@ function applyData(payload) {
   render();
 }
 
-function updateControlStyles() {
-  document.querySelectorAll('.range-pill').forEach((el) => {
-    el.classList.toggle('active', el.dataset.range === state.range);
+function updateControls() {
+  document.querySelectorAll('.mode-tab').forEach((el) => {
+    const active = el.dataset.face === state.face;
+    el.classList.toggle('active', active);
+    el.setAttribute('aria-selected', active ? 'true' : 'false');
   });
+
+  const isSimple = state.face === 'simple';
+  const isCustom = state.face === 'customizable';
+  const isDetailed = state.face === 'detailed';
+
+  document.getElementById('viewSimple').classList.toggle('hidden', !isSimple);
+  document.getElementById('viewCustom').classList.toggle('hidden', !isCustom);
+  document.getElementById('viewDetailed').classList.toggle('hidden', !isDetailed);
+
+  // Adapt filter bar complexity per face
+  const subRow = document.getElementById('filterSubRow');
+  const sessionGroup = document.getElementById('sessionGroup');
+  subRow.classList.toggle('hidden', isSimple);
+  sessionGroup.classList.toggle('hidden', !isDetailed);
+
+  document.querySelectorAll('.range-pill').forEach((el) => {
+    const r = el.dataset.range;
+    const hideInSimple = isSimple && (r === '2026-H2' || r === 'legacy');
+    el.classList.toggle('hidden', hideInSimple);
+    el.classList.toggle('active', r === state.range);
+  });
+
   document.querySelectorAll('.session-pill').forEach((el) => {
     el.classList.toggle('active', el.dataset.session === state.session);
   });
@@ -248,6 +504,11 @@ function updateControlStyles() {
   document.querySelectorAll('.mode-pill').forEach((el) => {
     el.classList.toggle('active', el.dataset.mode === state.chartMode);
   });
+
+  const custBtn = document.getElementById('customizeToggleBtn');
+  custBtn.classList.toggle('hidden', !isCustom);
+  custBtn.classList.toggle('btn-active', isCustom && state.custom.drawerOpen);
+
   document.getElementById('projectSelect').value = state.project;
   document.getElementById('modelSelect').value = state.model;
 
@@ -278,170 +539,439 @@ function updateControlStyles() {
   } else {
     cChip.classList.add('hidden');
   }
+
+  if (isCustom) {
+    syncDrawerUI();
+  }
 }
 
-function renderKPIs(buckets, convs) {
-  let inp = 0, cr = 0, out = 0, think = 0, steps = 0, exactTot = 0, estTot = 0;
-  for (const b of buckets) {
-    const c = DATA.convs[b[0]];
-    inp += b[3]; cr += b[4]; out += b[5]; think += b[6]; steps += b[7];
-    if (c && c[11] === 1) estTot += b[3] + b[4] + b[5];
-    else exactTot += b[3] + b[4] + b[5];
-  }
-  const totalIn = inp + cr;
-  const total = totalIn + out;
-  const cacheRate = totalIn > 0 ? ((cr / totalIn) * 100).toFixed(1) : '0.0';
-  const thinkPct = out > 0 ? ((think / out) * 100).toFixed(0) : '0';
-  const exactConvs = convs.filter((c) => c[11] === 0).length;
-  const estConvs = convs.filter((c) => c[11] === 1).length;
+function syncDrawerUI() {
+  const shell = document.getElementById('customShell');
+  const drawer = document.getElementById('customDrawer');
+  const grid = document.getElementById('customGrid');
+  shell.classList.toggle('drawer-open', state.custom.drawerOpen);
+  drawer.classList.toggle('hidden', !state.custom.drawerOpen);
+  grid.classList.toggle('density-compact', state.custom.density === 'compact');
 
-  const cards = [
-    {
-      label: estTot > 0 ? 'Total (Exact + Est.)' : 'Total (Exact)',
-      value: fmtCompact(total),
-      sub: estTot > 0 ? `${fmtCompact(exactTot)} exact + ~${fmtCompact(estTot)} est.` : `${fmtInt(total)} exact`,
-      foot: steps > 0 ? `~${fmtCompact(total / steps)} / model call` : '—',
-      dot: 'var(--accent)',
-    },
-    {
-      label: 'Uncached Input',
-      value: fmtCompact(inp),
-      sub: `${totalIn > 0 ? ((inp / totalIn) * 100).toFixed(1) : '0.0'}% of input`,
-      foot: `${fmtInt(inp)} tokens`,
-      dot: 'var(--c2)',
-    },
-    {
-      label: 'Cache Read',
-      value: fmtCompact(cr),
-      sub: `${cacheRate}% cache hit rate`,
-      foot: `${fmtInt(cr)} tokens`,
-      dot: 'var(--c1)',
-      subColor: 'var(--success)',
-    },
-    {
-      label: 'Output Tokens',
-      value: fmtCompact(out),
-      sub: `${fmtCompact(think)} thinking (${thinkPct}%)`,
-      foot: `${fmtCompact(Math.max(0, out - think))} visible response`,
-      dot: 'var(--c3)',
-    },
-    {
-      label: 'Activity',
-      value: fmtInt(steps),
-      sub: 'model calls',
-      foot: estConvs > 0 ? `${exactConvs} exact · ${estConvs} legacy est.` : `${exactConvs} exact sessions`,
-      dot: 'var(--c4)',
-    },
+  document.querySelectorAll('#pickTimelineType .pick-opt').forEach((b) => {
+    b.classList.toggle('active', b.dataset.val === state.custom.timelineType);
+  });
+  document.querySelectorAll('#pickCompType .pick-opt').forEach((b) => {
+    b.classList.toggle('active', b.dataset.val === state.custom.compositionType);
+  });
+  document.querySelectorAll('#pickBreakdownType .pick-opt').forEach((b) => {
+    b.classList.toggle('active', b.dataset.val === state.custom.breakdownType);
+  });
+  document.querySelectorAll('#pickDensity .pick-opt').forEach((b) => {
+    b.classList.toggle('active', b.dataset.val === state.custom.density);
+  });
+  document.querySelectorAll('#widgetToggles input[data-widget]').forEach((inp) => {
+    inp.checked = Boolean(state.custom.widgets[inp.dataset.widget]);
+  });
+}
+
+// =========================================================================
+// REUSABLE STELLAR GLASS VISUALIZATION RENDERERS
+// =========================================================================
+
+function buildOrbitalDialSvg(hitNum, size = 164, compact = false) {
+  const cx = size / 2;
+  const cy = size / 2;
+  const r = compact ? size * 0.39 : size * 0.355;
+  const innerR = r - (compact ? 7 : 10);
+  const circ = 2 * Math.PI * r;
+  const clamped = Math.max(0, Math.min(100, hitNum));
+  const arcLen = (clamped / 100) * circ;
+  const angleRad = (-90 + (clamped / 100) * 360) * (Math.PI / 180);
+  const satX = (cx + r * Math.cos(angleRad)).toFixed(1);
+  const satY = (cy + r * Math.sin(angleRad)).toFixed(1);
+  const sw = compact ? 5.5 : 10;
+
+  return `
+    <svg width="${size}" height="${size}" viewBox="0 0 ${size} ${size}" aria-label="Cache hit ${clamped.toFixed(1)}%">
+      <circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="var(--bd-2)" stroke-width="${sw}" />
+      <circle cx="${cx}" cy="${cy}" r="${innerR}" fill="none" stroke="var(--c4)" stroke-opacity="0.28" stroke-width="1.2" stroke-dasharray="2.5 3.5" />
+      <circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="var(--c1)" stroke-width="${sw}" stroke-linecap="round"
+        stroke-dasharray="${arcLen.toFixed(1)} ${circ.toFixed(1)}" transform="rotate(-90 ${cx} ${cy})" />
+      ${clamped > 0 ? `<circle cx="${satX}" cy="${satY}" r="${compact ? 3.2 : 4.6}" fill="var(--c4)" stroke="var(--bg-1)" stroke-width="1.5" />` : ''}
+      ${compact ? '' : `
+        <text x="${cx}" y="${cy - 3}" text-anchor="middle" font-size="22" font-weight="700" fill="var(--fg-1)" class="tnum">${clamped.toFixed(1)}%</text>
+        <text x="${cx}" y="${cy + 15}" text-anchor="middle" font-size="11.5" fill="var(--fg-3)">Cache Hit</text>
+      `}
+    </svg>
+  `;
+}
+
+function buildDonutSvg(s, size = 164) {
+  const r = 58, cx = size / 2, cy = size / 2, circ = 2 * Math.PI * r;
+  const segs = [
+    { val: s.cr, color: 'var(--c1)' },
+    { val: s.inp, color: 'var(--c2)' },
+    { val: s.out, color: 'var(--c3)' },
   ];
+  let offset = 0;
+  const arcs = s.total > 0
+    ? segs
+        .map((seg) => {
+          const len = (seg.val / s.total) * circ;
+          const arc = `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="${seg.color}" stroke-width="18" stroke-dasharray="${len.toFixed(1)} ${(circ - len).toFixed(1)}" stroke-dashoffset="${(-offset).toFixed(1)}" transform="rotate(-90 ${cx} ${cy})" />`;
+          offset += len;
+          return arc;
+        })
+        .join('')
+    : `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="var(--bd-1)" stroke-width="18" />`;
 
-  document.getElementById('kpiGrid').innerHTML = cards
-    .map(
-      (c) => `
-      <div class="kpi">
-        <div class="kpi-top">
-          <span>${c.label}</span>
-          <span class="dot" style="background:${c.dot}"></span>
-        </div>
-        <div class="kpi-val tnum">${c.value}</div>
-        <div class="kpi-sub tnum" style="${c.subColor ? `color:${c.subColor}` : ''}">${c.sub}</div>
-        <div class="kpi-foot tnum">${c.foot}</div>
-      </div>
-    `
-    )
-    .join('');
+  return `
+    <svg width="${size}" height="${size}" viewBox="0 0 ${size} ${size}">
+      ${arcs}
+      <text x="${cx}" y="${cy - 3}" text-anchor="middle" font-size="20" font-weight="700" fill="var(--fg-1)" class="tnum">${s.hitPct}%</text>
+      <text x="${cx}" y="${cy + 15}" text-anchor="middle" font-size="11.5" fill="var(--fg-3)">Cache Hit</text>
+    </svg>
+  `;
 }
 
-function renderTimeline(buckets) {
-  const isMonthly = state.granularity === 'month';
-  document.getElementById('timelineHeading').textContent = isMonthly
-    ? 'Monthly Usage Timeline'
-    : 'Daily Usage Timeline';
+function buildTreemapSvg(s) {
+  const w = 360, h = 152, gap = 4;
+  if (s.total <= 0) return '<div class="empty-state">No token data.</div>';
+  const crRatio = Math.max(0.18, Math.min(0.78, s.cr / s.total));
+  const wLeft = Math.round((w - gap) * crRatio);
+  const wRight = w - gap - wLeft;
+  const rem = Math.max(1, s.inp + s.out);
+  const inRatio = Math.max(0.24, Math.min(0.76, s.inp / rem));
+  const hTopR = Math.round((h - gap) * inRatio);
+  const hBotR = h - gap - hTopR;
+  const thinkShare = s.out > 0 ? Math.max(0.25, Math.min(0.75, s.think / s.out)) : 0.5;
+  const wThink = Math.round((wRight - gap) * thinkShare);
+  const wVis = wRight - gap - wThink;
 
-  const map = {};
-  for (const b of buckets) {
-    const c = DATA.convs[b[0]];
-    const d = b[1];
-    if (!d || d === 'unknown') continue;
-    const key = isMonthly ? d.slice(0, 7) : d;
-    if (!map[key]) map[key] = { key, inp: 0, cr: 0, out: 0, think: 0, steps: 0, exactTot: 0, estTot: 0 };
-    const tot = b[3] + b[4] + b[5];
-    map[key].inp += b[3];
-    map[key].cr += b[4];
-    map[key].out += b[5];
-    map[key].think += b[6];
-    map[key].steps += b[7];
-    if (c && c[11] === 1) map[key].estTot += tot;
-    else map[key].exactTot += tot;
-  }
+  const pct = (v) => ((v / s.total) * 100).toFixed(1) + '%';
+  return `
+    <svg width="100%" height="${h}" viewBox="0 0 ${w} ${h}" style="display:block;">
+      <g>
+        <rect x="0" y="0" width="${wLeft}" height="${h}" rx="8" fill="var(--c1)" fill-opacity="0.22" stroke="var(--c1)" stroke-opacity="0.65" />
+        <text x="12" y="24" font-size="11.5" font-weight="600" fill="var(--fg-1)">Cache Read</text>
+        <text x="12" y="45" font-size="17" font-weight="700" fill="var(--c1)" class="tnum">${fmtCompact(s.cr)}</text>
+        <text x="12" y="62" font-size="11" fill="var(--fg-2)" class="tnum">${pct(s.cr)}</text>
+      </g>
+      <g>
+        <rect x="${wLeft + gap}" y="0" width="${wRight}" height="${hTopR}" rx="8" fill="var(--c2)" fill-opacity="0.2" stroke="var(--c2)" stroke-opacity="0.6" />
+        <text x="${wLeft + gap + 10}" y="20" font-size="11" font-weight="600" fill="var(--fg-1)">Uncached In</text>
+        <text x="${wLeft + gap + 10}" y="38" font-size="13.5" font-weight="700" fill="var(--c2)" class="tnum">${fmtCompact(s.inp)} (${pct(s.inp)})</text>
+      </g>
+      <g>
+        <rect x="${wLeft + gap}" y="${hTopR + gap}" width="${wThink}" height="${hBotR}" rx="8" fill="var(--c4)" fill-opacity="0.2" stroke="var(--c4)" stroke-opacity="0.6" />
+        <text x="${wLeft + gap + 8}" y="${hTopR + gap + 19}" font-size="10.5" font-weight="600" fill="var(--fg-1)">Think</text>
+        <text x="${wLeft + gap + 8}" y="${hTopR + gap + 35}" font-size="12" font-weight="700" fill="var(--c4)" class="tnum">${fmtCompact(s.think)}</text>
+      </g>
+      <g>
+        <rect x="${wLeft + gap + wThink + gap}" y="${hTopR + gap}" width="${wVis}" height="${hBotR}" rx="8" fill="var(--c3)" fill-opacity="0.22" stroke="var(--c3)" stroke-opacity="0.6" />
+        <text x="${wLeft + gap + wThink + gap + 8}" y="${hTopR + gap + 19}" font-size="10.5" font-weight="600" fill="var(--fg-1)">Visible</text>
+        <text x="${wLeft + gap + wThink + gap + 8}" y="${hTopR + gap + 35}" font-size="12" font-weight="700" fill="var(--c3)" class="tnum">${fmtCompact(s.visibleOut)}</text>
+      </g>
+    </svg>
+  `;
+}
 
-  const rows = Object.values(map).sort((a, b) => a.key.localeCompare(b.key));
-  const container = document.getElementById('timelineContainer');
+function buildStripCompositionHtml(s) {
+  const pct = (v) => (s.total > 0 ? ((v / s.total) * 100).toFixed(1) : '0.0');
+  const pCr = pct(s.cr);
+  const pIn = pct(s.inp);
+  const pThink = pct(s.think);
+  const pVis = pct(s.visibleOut);
+  return `
+    <div style="width:100%;display:flex;flex-direction:column;gap:10px;padding:8px 0;">
+      <div style="display:flex;justify-content:space-between;align-items:baseline;">
+        <span style="font-size:22px;font-weight:700;color:var(--c1);" class="tnum">${s.hitPct}% <span style="font-size:12px;font-weight:500;color:var(--fg-3);">cache hit</span></span>
+        <span class="label-muted tnum">${fmtCompact(s.total)} total</span>
+      </div>
+      <div class="split-bar" style="height:14px;">
+        <div style="width:${pCr}%;background:var(--c1)" title="Cache Read ${pCr}%"></div>
+        <div style="width:${pIn}%;background:var(--c2)" title="Uncached Input ${pIn}%"></div>
+        <div style="width:${pThink}%;background:var(--c4)" title="Thinking ${pThink}%"></div>
+        <div style="width:${pVis}%;background:var(--c3)" title="Visible Output ${pVis}%"></div>
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px 12px;font-size:12px;" class="tnum">
+        <span class="legend-item"><span class="swatch" style="background:var(--c1)"></span>Cache: <strong>${fmtCompact(s.cr)}</strong> (${pCr}%)</span>
+        <span class="legend-item"><span class="swatch" style="background:var(--c2)"></span>Uncached: <strong>${fmtCompact(s.inp)}</strong> (${pIn}%)</span>
+        <span class="legend-item"><span class="swatch" style="background:var(--c4)"></span>Thinking: <strong>${fmtCompact(s.think)}</strong> (${pThink}%)</span>
+        <span class="legend-item"><span class="swatch" style="background:var(--c3)"></span>Visible: <strong>${fmtCompact(s.visibleOut)}</strong> (${pVis}%)</span>
+      </div>
+    </div>
+  `;
+}
 
+function buildCompositionStatsHtml(s) {
+  const mainPct = s.total > 0 ? ((s.mainTok / s.total) * 100).toFixed(1) : '0.0';
+  const subPct = s.total > 0 ? ((s.subTok / s.total) * 100).toFixed(1) : '0.0';
+  return `
+    <div>
+      <div class="stat-row">
+        <span class="label-muted">Main Chats vs Subagents</span>
+        <span class="tnum">${mainPct}% / ${subPct}%</span>
+      </div>
+      <div class="split-bar">
+        <div style="width:${mainPct}%;background:var(--c1)"></div>
+        <div style="width:${subPct}%;background:var(--c5)"></div>
+      </div>
+      <div class="stat-row label-muted tnum">
+        <span>Main: ${fmtCompact(s.mainTok)}</span>
+        <span>Sub: ${fmtCompact(s.subTok)}</span>
+      </div>
+    </div>
+    <div class="stat-row">
+      <span class="label-muted">Top Project</span>
+      <span class="tnum" style="font-weight:500;max-width:62%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${s.topProj ? `${esc(s.topProj[0])} (${fmtCompact(s.topProj[1])})` : '—'}</span>
+    </div>
+    <div class="stat-row">
+      <span class="label-muted">Exact vs Legacy Est.</span>
+      <span class="tnum" style="font-weight:500;">${fmtCompact(s.exactTot)} / ${fmtCompact(s.estTot)}</span>
+    </div>
+    <div class="stat-row">
+      <span class="label-muted">Thinking Share of Output</span>
+      <span class="tnum" style="font-weight:500;color:var(--c4);">${s.out > 0 ? `${s.thinkPct}%` : '—'}</span>
+    </div>
+  `;
+}
+
+function buildTimelineLegendHtml(mode) {
   const estSwatch = state.includeLegacy
     ? `<span class="legend-item"><span class="swatch" style="border:1px solid var(--fg-3);background:repeating-linear-gradient(45deg,var(--c1),var(--c1) 2px,transparent 2px,transparent 5px)"></span>Legacy .pb Est.</span>`
     : '';
-  const legend = document.getElementById('timelineLegend');
-  if (state.chartMode === 'all') {
-    legend.innerHTML = `
+  if (mode === 'all') {
+    return `
       <span class="legend-item"><span class="swatch" style="background:var(--c1)"></span>Cache Read</span>
       <span class="legend-item"><span class="swatch" style="background:var(--c2)"></span>Uncached Input</span>
       <span class="legend-item"><span class="swatch" style="background:var(--c3)"></span>Output</span>
       ${estSwatch}
     `;
-  } else if (state.chartMode === 'noncached') {
-    legend.innerHTML = `
+  }
+  if (mode === 'noncached') {
+    return `
       <span class="legend-item"><span class="swatch" style="background:var(--c2)"></span>Uncached Input</span>
       <span class="legend-item"><span class="swatch" style="background:var(--c3)"></span>Output</span>
       ${estSwatch}
     `;
-  } else {
-    legend.innerHTML = `
-      <span class="legend-item"><span class="swatch" style="background:var(--c4)"></span>Model Calls</span>
-      ${estSwatch}
-    `;
   }
+  return `
+    <span class="legend-item"><span class="swatch" style="background:var(--c4)"></span>Model Calls</span>
+    ${estSwatch}
+  `;
+}
 
-  if (rows.length === 0) {
+function renderTimelineInto(container, grouped, opts = {}) {
+  const { style = 'stacked', mode = state.chartMode, isMonthly = state.granularity === 'month', plotH = 188 } = opts;
+  const { map, rows } = grouped;
+  if (!rows.length) {
     container.innerHTML = '<div class="empty-state">No activity for the selected filters.</div>';
     return;
   }
 
   const metricVal = (r) =>
-    state.chartMode === 'all' ? r.inp + r.cr + r.out : state.chartMode === 'noncached' ? r.inp + r.out : r.steps;
+    mode === 'all' ? r.inp + r.cr + r.out : mode === 'noncached' ? r.inp + r.out : r.steps;
   const maxVal = Math.max(...rows.map(metricVal), 1);
 
-  const padL = 56, padR = 14, padT = 14, padB = 38, plotH = 195;
-  const minSlot = isMonthly ? 42 : 24;
-  const width = Math.max(container.clientWidth || 560, padL + padR + rows.length * minSlot);
+  const wireInteractions = () => {
+    const tooltip = document.getElementById('tooltip');
+    container.querySelectorAll('.period-bar').forEach((g) => {
+      const r = map[g.dataset.key];
+      if (!r) return;
+      g.addEventListener('mouseenter', (e) => {
+        const totIn = r.inp + r.cr;
+        const tot = totIn + r.out;
+        const hit = totIn > 0 ? ((r.cr / totIn) * 100).toFixed(1) : '0.0';
+        const note =
+          r.estTot > 0 && r.exactTot === 0
+            ? ' <span style="color:var(--warning)">(Legacy Est.)</span>'
+            : r.estTot > 0
+              ? ' <span style="color:var(--fg-3)">(Exact + Est.)</span>'
+              : '';
+        tooltip.innerHTML = `
+          <div style="font-weight:600;">${r.key}${note}</div>
+          <div class="tooltip-grid tnum">
+            <span class="label-muted">Total:</span><span class="r" style="font-weight:600;">${fmtCompact(tot)}</span>
+            <span class="label-muted">Cache Read:</span><span class="r" style="color:var(--c1);">${fmtCompact(r.cr)} (${hit}%)</span>
+            <span class="label-muted">Uncached In:</span><span class="r" style="color:var(--c2);">${fmtCompact(r.inp)}</span>
+            <span class="label-muted">Output:</span><span class="r" style="color:var(--c3);">${fmtCompact(r.out)}</span>
+            <span class="label-muted">Thinking:</span><span class="r" style="color:var(--c4);">${fmtCompact(r.think)}</span>
+            <span class="label-muted">Model Calls:</span><span class="r">${fmtInt(r.steps)}</span>
+          </div>
+        `;
+        tooltip.classList.remove('hidden');
+        moveTooltip(e);
+      });
+      g.addEventListener('mousemove', moveTooltip);
+      g.addEventListener('mouseleave', () => tooltip.classList.add('hidden'));
+      g.addEventListener('click', () => {
+        state.selectedPeriod = state.selectedPeriod === r.key ? null : r.key;
+        state.showAllConvs = false;
+        render();
+      });
+    });
+  };
+
+  // HEATMAP VARIANT
+  if (style === 'heatmap') {
+    const availW = Math.max(container.clientWidth || 460, 320);
+    const cols = Math.min(rows.length, Math.max(6, Math.floor((availW - 12) / 48)));
+    const cellW = Math.max(36, Math.floor((availW - 12) / cols) - 5);
+    const cellH = 38;
+    const gap = 5;
+    const numRows = Math.ceil(rows.length / cols);
+    const svgW = cols * (cellW + gap);
+    const svgH = numRows * (cellH + gap) + 6;
+    const cells = rows
+      .map((r, i) => {
+        const col = i % cols;
+        const row = Math.floor(i / cols);
+        const x = col * (cellW + gap);
+        const y = row * (cellH + gap);
+        const v = metricVal(r);
+        const norm = Math.sqrt(v / maxVal);
+        const alpha = (0.14 + norm * 0.72).toFixed(2);
+        const isSel = state.selectedPeriod === r.key;
+        const isEst = r.estTot > 0 && r.exactTot === 0;
+        const shortLbl = isMonthly ? r.key.slice(2) : r.key.slice(5);
+        return `
+          <g class="period-bar bar-hover" data-key="${r.key}">
+            <rect x="${x}" y="${y}" width="${cellW}" height="${cellH}" rx="7"
+              fill="var(--c1)" fill-opacity="${alpha}"
+              stroke="${isSel ? 'var(--accent)' : isEst ? 'var(--warning)' : 'var(--bd-2)'}"
+              stroke-width="${isSel ? '2' : '1'}" ${isEst ? 'stroke-dasharray="3 2"' : ''} />
+            <text x="${x + cellW / 2}" y="${y + 15}" text-anchor="middle" font-size="10.5" fill="var(--fg-1)" class="mono">${shortLbl}</text>
+            <text x="${x + cellW / 2}" y="${y + 30}" text-anchor="middle" font-size="10.5" font-weight="600" fill="var(--fg-1)" class="tnum">${mode === 'steps' ? fmtInt(v) : fmtCompact(v)}</text>
+          </g>
+        `;
+      })
+      .join('');
+    container.innerHTML = `<svg width="${svgW}" height="${svgH}" viewBox="0 0 ${svgW} ${svgH}" style="display:block;">${cells}</svg>`;
+    wireInteractions();
+    return;
+  }
+
+  const padL = 54, padR = 14, padT = 14, padB = 34;
+  const minSlot = (style === 'area' || style === 'line')
+    ? (isMonthly ? 28 : 16)
+    : (isMonthly ? 34 : 22);
+  const width = Math.max(container.clientWidth || 420, padL + padR + rows.length * minSlot);
   const height = padT + plotH + padB;
   const plotW = width - padL - padR;
   const slotW = plotW / rows.length;
-  const barW = Math.max(10, Math.min(36, slotW * 0.68));
+  const barW = Math.max(9, Math.min(34, slotW * 0.66));
+  const labelStep = Math.max(1, Math.ceil(rows.length / Math.floor(plotW / (isMonthly ? 52 : 62))));
+  const hatchId = `estHatch_${Math.random().toString(36).slice(2, 7)}`;
 
   const gridLines = [0, 0.25, 0.5, 0.75, 1]
     .map((frac) => {
       const y = padT + plotH * (1 - frac);
       const val = maxVal * frac;
-      const lbl = state.chartMode === 'steps' ? fmtInt(val) : fmtCompact(val);
+      const lbl = mode === 'steps' ? fmtInt(val) : fmtCompact(val);
       return `
         <line x1="${padL}" y1="${y}" x2="${width - padR}" y2="${y}" stroke="var(--bd-2)" stroke-dasharray="${frac === 0 ? '' : '3 3'}" />
-        <text x="${padL - 8}" y="${y + 4}" text-anchor="end" font-size="12" fill="var(--fg-3)" class="tnum">${lbl}</text>
+        <text x="${padL - 8}" y="${y + 4}" text-anchor="end" font-size="11.5" fill="var(--fg-3)" class="tnum">${lbl}</text>
       `;
     })
     .join('');
 
-  const labelStep = Math.max(1, Math.ceil(rows.length / Math.floor(plotW / (isMonthly ? 54 : 64))));
+  // AREA OR MULTI-LINE VARIANTS
+  if (style === 'area' || style === 'line') {
+    const xAt = (i) => (rows.length === 1 ? padL + plotW / 2 : padL + (i / (rows.length - 1)) * plotW);
+    const yAt = (v) => padT + plotH - (v / maxVal) * plotH;
+    const baseY = padT + plotH;
 
+    let seriesMarkup = '';
+    if (style === 'area') {
+      const buildArea = (vals, fill, stroke, opacity) => {
+        if (rows.length === 1) {
+          const cx = xAt(0);
+          return `<circle cx="${cx}" cy="${yAt(vals[0])}" r="5" fill="${stroke}" />`;
+        }
+        const pts = vals.map((v, i) => `${xAt(i).toFixed(1)},${yAt(v).toFixed(1)}`);
+        const linePath = `M ${pts.join(' L ')}`;
+        const areaPath = `${linePath} L ${xAt(rows.length - 1).toFixed(1)},${baseY} L ${xAt(0).toFixed(1)},${baseY} Z`;
+        return `
+          <path d="${areaPath}" fill="${fill}" fill-opacity="${opacity}" />
+          <path d="${linePath}" fill="none" stroke="${stroke}" stroke-width="2" stroke-linejoin="round" />
+        `;
+      };
+      if (mode === 'all') {
+        const sTot = rows.map((r) => r.cr + r.inp + r.out);
+        const sCrIn = rows.map((r) => r.cr + r.inp);
+        const sCr = rows.map((r) => r.cr);
+        seriesMarkup =
+          buildArea(sTot, 'var(--c3)', 'var(--c3)', '0.26') +
+          buildArea(sCrIn, 'var(--c2)', 'var(--c2)', '0.24') +
+          buildArea(sCr, 'var(--c1)', 'var(--c1)', '0.32');
+      } else if (mode === 'noncached') {
+        const sTot = rows.map((r) => r.inp + r.out);
+        const sIn = rows.map((r) => r.inp);
+        seriesMarkup =
+          buildArea(sTot, 'var(--c3)', 'var(--c3)', '0.28') +
+          buildArea(sIn, 'var(--c2)', 'var(--c2)', '0.30');
+      } else {
+        const sSteps = rows.map((r) => r.steps);
+        seriesMarkup = buildArea(sSteps, 'var(--c4)', 'var(--c4)', '0.32');
+      }
+    } else {
+      const series = mode === 'all'
+        ? [
+            { vals: rows.map((r) => r.cr), color: 'var(--c1)' },
+            { vals: rows.map((r) => r.inp), color: 'var(--c2)' },
+            { vals: rows.map((r) => r.out), color: 'var(--c3)' },
+          ]
+        : mode === 'noncached'
+          ? [
+              { vals: rows.map((r) => r.inp), color: 'var(--c2)' },
+              { vals: rows.map((r) => r.out), color: 'var(--c3)' },
+            ]
+          : [{ vals: rows.map((r) => r.steps), color: 'var(--c4)' }];
+
+      const lineMax = Math.max(1, ...series.flatMap((s) => s.vals));
+      const ly = (v) => padT + plotH - (v / lineMax) * plotH;
+      seriesMarkup = series
+        .map((s) => {
+          const pts = s.vals.map((v, i) => `${xAt(i).toFixed(1)},${ly(v).toFixed(1)}`).join(' ');
+          const dots = rows.length <= 28
+            ? s.vals
+                .map((v, i) => `<circle cx="${xAt(i).toFixed(1)}" cy="${ly(v).toFixed(1)}" r="3" fill="${s.color}" stroke="var(--bg-1)" stroke-width="1.2" />`)
+                .join('')
+            : '';
+          return `<polyline points="${pts}" fill="none" stroke="${s.color}" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round" />${dots}`;
+        })
+        .join('');
+    }
+
+    const hitCols = rows
+      .map((r, i) => {
+        const cx = xAt(i);
+        const isSel = state.selectedPeriod === r.key;
+        const showLbl = i % labelStep === 0 || i === rows.length - 1;
+        const lblText = isMonthly ? r.key.slice(2) : r.key.slice(5);
+        return `
+          <g class="period-bar bar-hover" data-key="${r.key}">
+            <rect x="${(cx - slotW / 2).toFixed(1)}" y="${padT}" width="${slotW.toFixed(1)}" height="${plotH}" fill="transparent" />
+            ${isSel ? `<line x1="${cx.toFixed(1)}" y1="${padT}" x2="${cx.toFixed(1)}" y2="${baseY}" stroke="var(--accent)" stroke-width="1.8" stroke-dasharray="3 2" />` : ''}
+            ${showLbl ? `<text x="${cx.toFixed(1)}" y="${baseY + 20}" text-anchor="middle" font-size="11.5" fill="${isSel ? 'var(--fg-1)' : 'var(--fg-3)'}" font-weight="${isSel ? '600' : '400'}">${lblText}</text>` : ''}
+          </g>
+        `;
+      })
+      .join('');
+
+    container.innerHTML = `<svg width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" style="display:block;">${gridLines}${seriesMarkup}${hitCols}</svg>`;
+    wireInteractions();
+    return;
+  }
+
+  // STACKED BAR VARIANT (DEFAULT)
   const bars = rows
     .map((r, i) => {
       const cx = padL + i * slotW + slotW / 2;
       const x = cx - barW / 2;
-      const isSelected = state.selectedPeriod === r.key;
+      const isSel = state.selectedPeriod === r.key;
       const isMostlyEst = r.estTot > 0 && r.exactTot === 0;
-      const op = state.selectedPeriod && !isSelected ? 0.32 : isMostlyEst ? 0.75 : 1;
+      const op = state.selectedPeriod && !isSel ? 0.32 : isMostlyEst ? 0.78 : 1;
 
       let rects = '';
-      if (state.chartMode === 'all') {
+      if (mode === 'all') {
         const hCr = (r.cr / maxVal) * plotH;
         const hIn = (r.inp / maxVal) * plotH;
         const hOut = (r.out / maxVal) * plotH;
@@ -449,38 +979,37 @@ function renderTimeline(buckets) {
         const yIn = yCr - hIn;
         const yOut = yIn - hOut;
         rects = `
-          <rect x="${x}" y="${yCr}" width="${barW}" height="${Math.max(0, hCr)}" fill="var(--c1)" rx="1" />
-          <rect x="${x}" y="${yIn}" width="${barW}" height="${Math.max(0, hIn)}" fill="var(--c2)" rx="1" />
-          <rect x="${x}" y="${yOut}" width="${barW}" height="${Math.max(0, hOut)}" fill="var(--c3)" rx="2" />
-          ${isMostlyEst ? `<rect x="${x}" y="${yOut}" width="${barW}" height="${Math.max(0, hCr + hIn + hOut)}" fill="url(#estHatch)" rx="2" />` : ''}
+          <rect x="${x}" y="${yCr}" width="${barW}" height="${Math.max(0, hCr)}" fill="var(--c1)" rx="1.5" />
+          <rect x="${x}" y="${yIn}" width="${barW}" height="${Math.max(0, hIn)}" fill="var(--c2)" rx="1.5" />
+          <rect x="${x}" y="${yOut}" width="${barW}" height="${Math.max(0, hOut)}" fill="var(--c3)" rx="2.5" />
+          ${isMostlyEst ? `<rect x="${x}" y="${yOut}" width="${barW}" height="${Math.max(0, hCr + hIn + hOut)}" fill="url(#${hatchId})" rx="2.5" />` : ''}
         `;
-      } else if (state.chartMode === 'noncached') {
+      } else if (mode === 'noncached') {
         const hIn = (r.inp / maxVal) * plotH;
         const hOut = (r.out / maxVal) * plotH;
         const yIn = padT + plotH - hIn;
         const yOut = yIn - hOut;
         rects = `
-          <rect x="${x}" y="${yIn}" width="${barW}" height="${Math.max(0, hIn)}" fill="var(--c2)" rx="1" />
-          <rect x="${x}" y="${yOut}" width="${barW}" height="${Math.max(0, hOut)}" fill="var(--c3)" rx="2" />
-          ${isMostlyEst ? `<rect x="${x}" y="${yOut}" width="${barW}" height="${Math.max(0, hIn + hOut)}" fill="url(#estHatch)" rx="2" />` : ''}
+          <rect x="${x}" y="${yIn}" width="${barW}" height="${Math.max(0, hIn)}" fill="var(--c2)" rx="1.5" />
+          <rect x="${x}" y="${yOut}" width="${barW}" height="${Math.max(0, hOut)}" fill="var(--c3)" rx="2.5" />
+          ${isMostlyEst ? `<rect x="${x}" y="${yOut}" width="${barW}" height="${Math.max(0, hIn + hOut)}" fill="url(#${hatchId})" rx="2.5" />` : ''}
         `;
       } else {
         const hS = (r.steps / maxVal) * plotH;
         const yS = padT + plotH - hS;
         rects = `
-          <rect x="${x}" y="${yS}" width="${barW}" height="${Math.max(0, hS)}" fill="var(--c4)" rx="2" />
-          ${isMostlyEst ? `<rect x="${x}" y="${yS}" width="${barW}" height="${Math.max(0, hS)}" fill="url(#estHatch)" rx="2" />` : ''}
+          <rect x="${x}" y="${yS}" width="${barW}" height="${Math.max(0, hS)}" fill="var(--c4)" rx="2.5" />
+          ${isMostlyEst ? `<rect x="${x}" y="${yS}" width="${barW}" height="${Math.max(0, hS)}" fill="url(#${hatchId})" rx="2.5" />` : ''}
         `;
       }
 
-      const outline = isSelected
-        ? `<rect x="${x - 2}" y="${padT}" width="${barW + 4}" height="${plotH}" fill="none" stroke="var(--accent)" stroke-width="1.5" rx="3" />`
+      const outline = isSel
+        ? `<rect x="${x - 2}" y="${padT}" width="${barW + 4}" height="${plotH}" fill="none" stroke="var(--accent)" stroke-width="1.6" rx="4" />`
         : '';
-
       const showLbl = i % labelStep === 0 || i === rows.length - 1;
       const lblText = isMonthly ? r.key.slice(2) : r.key.slice(5);
       const xLbl = showLbl
-        ? `<text x="${cx}" y="${padT + plotH + 22}" text-anchor="middle" font-size="12" fill="${isSelected ? 'var(--fg-1)' : 'var(--fg-3)'}" font-weight="${isSelected ? '600' : '400'}">${lblText}</text>`
+        ? `<text x="${cx}" y="${padT + plotH + 20}" text-anchor="middle" font-size="11.5" fill="${isSel ? 'var(--fg-1)' : 'var(--fg-3)'}" font-weight="${isSel ? '600' : '400'}">${lblText}</text>`
         : '';
 
       return `
@@ -497,182 +1026,69 @@ function renderTimeline(buckets) {
   container.innerHTML = `
     <svg width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" style="display:block;">
       <defs>
-        <pattern id="estHatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
-          <line x1="0" y1="0" x2="0" y2="6" stroke="var(--bg-2)" stroke-width="2" stroke-opacity="0.6" />
+        <pattern id="${hatchId}" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+          <line x1="0" y1="0" x2="0" y2="6" stroke="var(--bg-2)" stroke-width="2" stroke-opacity="0.65" />
         </pattern>
       </defs>
       ${gridLines}
       ${bars}
     </svg>
   `;
-
-  const tooltip = document.getElementById('tooltip');
-  container.querySelectorAll('.period-bar').forEach((g) => {
-    const r = map[g.dataset.key];
-    g.addEventListener('mouseenter', (e) => {
-      const totIn = r.inp + r.cr;
-      const tot = totIn + r.out;
-      const hit = totIn > 0 ? ((r.cr / totIn) * 100).toFixed(1) : '0.0';
-      const note =
-        r.estTot > 0 && r.exactTot === 0
-          ? ' <span style="color:var(--warning)">(Legacy Est.)</span>'
-          : r.estTot > 0
-            ? ' <span style="color:var(--fg-3)">(Exact + Est.)</span>'
-            : '';
-      tooltip.innerHTML = `
-        <div style="font-weight:600;">${r.key}${note}</div>
-        <div class="tooltip-grid tnum">
-          <span class="label-muted">Total:</span><span class="r" style="font-weight:600;">${fmtCompact(tot)}</span>
-          <span class="label-muted">Cache Read:</span><span class="r">${fmtCompact(r.cr)} (${hit}%)</span>
-          <span class="label-muted">Uncached In:</span><span class="r">${fmtCompact(r.inp)}</span>
-          <span class="label-muted">Output:</span><span class="r">${fmtCompact(r.out)}</span>
-          <span class="label-muted">Thinking:</span><span class="r">${fmtCompact(r.think)}</span>
-          <span class="label-muted">Model Calls:</span><span class="r">${fmtInt(r.steps)}</span>
-        </div>
-      `;
-      tooltip.classList.remove('hidden');
-      moveTooltip(e);
-    });
-    g.addEventListener('mousemove', moveTooltip);
-    g.addEventListener('mouseleave', () => tooltip.classList.add('hidden'));
-    g.addEventListener('click', () => {
-      state.selectedPeriod = state.selectedPeriod === r.key ? null : r.key;
-      state.showAllConvs = false;
-      render();
-    });
-  });
+  wireInteractions();
 }
 
-function moveTooltip(e) {
-  const tooltip = document.getElementById('tooltip');
-  const pad = 14;
-  let x = e.clientX + pad;
-  let y = e.clientY + pad;
-  const rect = tooltip.getBoundingClientRect();
-  if (x + rect.width > window.innerWidth - 8) x = e.clientX - rect.width - pad;
-  if (y + rect.height > window.innerHeight - 8) y = e.clientY - rect.height - pad;
-  tooltip.style.left = Math.max(8, x) + 'px';
-  tooltip.style.top = Math.max(8, y) + 'px';
-}
-
-function renderComposition(buckets) {
-  let inp = 0, cr = 0, out = 0, think = 0, mainTok = 0, subTok = 0, exactTot = 0, estTot = 0;
-  const projTotals = {};
-  for (const b of buckets) {
-    const c = DATA.convs[b[0]];
-    const tot = b[3] + b[4] + b[5];
-    inp += b[3]; cr += b[4]; out += b[5]; think += b[6];
-    if (c && c[2] === 1) subTok += tot; else mainTok += tot;
-    if (c && c[11] === 1) estTot += tot; else exactTot += tot;
-    if (c) {
-      const p = c[12] || 'No Project / General';
-      projTotals[p] = (projTotals[p] || 0) + tot;
-    }
-  }
-  const total = inp + cr + out;
-  const totalIn = inp + cr;
-  const hitPct = totalIn > 0 ? ((cr / totalIn) * 100).toFixed(1) : '0.0';
-
-  const size = 168, r = 60, cx = size / 2, cy = size / 2, circ = 2 * Math.PI * r;
-  const segs = [
-    { val: cr, color: 'var(--c1)' },
-    { val: inp, color: 'var(--c2)' },
-    { val: out, color: 'var(--c3)' },
-  ];
-  let offset = 0;
-  const arcs = total > 0
-    ? segs
-        .map((s) => {
-          const len = (s.val / total) * circ;
-          const arc = `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="${s.color}" stroke-width="20" stroke-dasharray="${len} ${circ - len}" stroke-dashoffset="${-offset}" transform="rotate(-90 ${cx} ${cy})" />`;
-          offset += len;
-          return arc;
-        })
-        .join('')
-    : `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="var(--bd-1)" stroke-width="20" />`;
-
-  document.getElementById('donutContainer').innerHTML = `
-    <svg width="${size}" height="${size}" viewBox="0 0 ${size} ${size}">
-      ${arcs}
-      <text x="${cx}" y="${cy - 4}" text-anchor="middle" font-size="20" font-weight="700" fill="var(--fg-1)" class="tnum">${hitPct}%</text>
-      <text x="${cx}" y="${cy + 16}" text-anchor="middle" font-size="12" fill="var(--fg-3)">Cache Hit</text>
-    </svg>
-  `;
-
-  const mainPct = total > 0 ? ((mainTok / total) * 100).toFixed(1) : '0.0';
-  const subPct = total > 0 ? ((subTok / total) * 100).toFixed(1) : '0.0';
-  const topProj = Object.entries(projTotals).sort((a, b) => b[1] - a[1])[0];
-
-  document.getElementById('compositionStats').innerHTML = `
-    <div>
-      <div class="stat-row">
-        <span class="label-muted">Main Chats vs Subagents</span>
-        <span class="tnum">${mainPct}% / ${subPct}%</span>
-      </div>
-      <div class="split-bar">
-        <div style="width:${mainPct}%;background:var(--c2)"></div>
-        <div style="width:${subPct}%;background:var(--c5)"></div>
-      </div>
-      <div class="stat-row label-muted tnum">
-        <span>Main: ${fmtCompact(mainTok)}</span>
-        <span>Sub: ${fmtCompact(subTok)}</span>
-      </div>
-    </div>
-    <div class="stat-row">
-      <span class="label-muted">Top Project</span>
-      <span class="tnum" style="font-weight:500;max-width:62%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${topProj ? `${esc(topProj[0])} (${fmtCompact(topProj[1])})` : '—'}</span>
-    </div>
-    <div class="stat-row">
-      <span class="label-muted">Exact vs Legacy Est.</span>
-      <span class="tnum" style="font-weight:500;">${fmtCompact(exactTot)} / ${fmtCompact(estTot)}</span>
-    </div>
-    <div class="stat-row">
-      <span class="label-muted">Thinking Share of Output</span>
-      <span class="tnum" style="font-weight:500;">${out > 0 ? `${((think / out) * 100).toFixed(1)}%` : '—'}</span>
-    </div>
-  `;
-}
-
-function renderProjectBreakdown() {
-  const scoped = getFilteredBuckets({ ignoreProject: true, ignoreConv: true });
-  const map = {};
-  let grand = 0;
-
-  for (const b of scoped) {
-    const c = DATA.convs[b[0]];
-    if (!c) continue;
-    const p = c[12] || 'No Project / General';
-    if (!map[p]) {
-      map[p] = { project: p, inp: 0, cr: 0, out: 0, steps: 0, total: 0, mainIds: new Set(), subIds: new Set(), exactTot: 0, estTot: 0 };
-    }
-    const tot = b[3] + b[4] + b[5];
-    map[p].inp += b[3];
-    map[p].cr += b[4];
-    map[p].out += b[5];
-    map[p].steps += b[7];
-    map[p].total += tot;
-    if (c[2] === 1) map[p].subIds.add(c[0]);
-    else map[p].mainIds.add(c[0]);
-    if (c[11] === 1) map[p].estTot += tot;
-    else map[p].exactTot += tot;
-    grand += tot;
-  }
-
-  const allRows = Object.values(map).sort((a, b) => b.total - a.total);
-  document.getElementById('projectCountBadge').textContent = `${allRows.length} projects`;
-
-  const toggleBtn = document.getElementById('toggleAllProjectsBtn');
-  if (allRows.length > 10) {
-    toggleBtn.classList.remove('hidden');
-    toggleBtn.textContent = state.showAllProjects ? 'Show Top 10' : `Show All (${allRows.length})`;
-  } else {
-    toggleBtn.classList.add('hidden');
-  }
-
-  const rows = state.showAllProjects ? allRows : allRows.slice(0, 10);
-  const container = document.getElementById('projectBreakdown');
-  if (rows.length === 0) {
+function renderProjectListInto(container, data, opts = {}) {
+  const { limit = 10, style = 'bars', compact = false } = opts;
+  const rows = limit ? data.rows.slice(0, limit) : data.rows;
+  if (!rows.length) {
     container.innerHTML = '<div class="empty-state">No project usage in this filter window.</div>';
+    return;
+  }
+
+  if (style === 'table') {
+    container.innerHTML = `
+      <div class="table-wrap">
+        <table class="compact-table">
+          <thead>
+            <tr>
+              <th>Project</th>
+              <th class="num">Calls</th>
+              <th class="num">Cache %</th>
+              <th class="num">Total</th>
+              <th class="num">Share</th>
+            </tr>
+          </thead>
+          <tbody class="tnum">
+            ${rows
+              .map((r, idx) => {
+                const sel = state.project !== 'all' && state.project.toLowerCase() === r.project.toLowerCase();
+                const pct = data.grand > 0 ? ((r.total / data.grand) * 100).toFixed(1) : '0.0';
+                const hit = r.inp + r.cr > 0 ? ((r.cr / (r.inp + r.cr)) * 100).toFixed(0) : '0';
+                const dot = SERIES_COLORS[idx % SERIES_COLORS.length];
+                return `
+                  <tr data-project="${esc(r.project)}" style="${sel ? 'background:var(--accent-soft);' : ''}">
+                    <td><span class="model-name"><span class="dot" style="background:${dot}"></span>${esc(r.project)}</span></td>
+                    <td class="num" style="color:var(--fg-2);">${fmtInt(r.steps)}</td>
+                    <td class="num" style="color:var(--c1);">${hit}%</td>
+                    <td class="num" style="font-weight:600;">${fmtCompact(r.total)}</td>
+                    <td class="num" style="color:var(--fg-3);">${pct}%</td>
+                  </tr>
+                `;
+              })
+              .join('')}
+          </tbody>
+        </table>
+      </div>
+    `;
+    container.querySelectorAll('tr[data-project]').forEach((tr) => {
+      tr.addEventListener('click', () => {
+        const p = tr.dataset.project;
+        state.project = state.project === p ? 'all' : p;
+        state.conversationId = null;
+        state.showAllConvs = false;
+        render();
+      });
+    });
     return;
   }
 
@@ -681,35 +1097,31 @@ function renderProjectBreakdown() {
     .map((r, idx) => {
       const sel = state.project !== 'all' && state.project.toLowerCase() === r.project.toLowerCase();
       const dim = state.project !== 'all' && !sel;
-      const pct = grand > 0 ? ((r.total / grand) * 100).toFixed(1) : '0.0';
+      const pct = data.grand > 0 ? ((r.total / data.grand) * 100).toFixed(1) : '0.0';
       const hit = r.inp + r.cr > 0 ? ((r.cr / (r.inp + r.cr)) * 100).toFixed(0) : '0';
       const wCr = (r.cr / maxTotal) * 100;
       const wIn = (r.inp / maxTotal) * 100;
       const wOut = (r.out / maxTotal) * 100;
       const dot = SERIES_COLORS[idx % SERIES_COLORS.length];
-      const sessLbl = r.subIds.size > 0
-        ? `${r.mainIds.size} chats · ${r.subIds.size} sub`
-        : `${r.mainIds.size} chats`;
+      const sessLbl = r.subIds.size > 0 ? `${r.mainIds.size}c · ${r.subIds.size}s` : `${r.mainIds.size} chats`;
       const estOnly = r.estTot > 0 && r.exactTot === 0;
 
       return `
         <div class="model-row ${sel ? 'selected' : ''} ${dim ? 'dimmed' : ''}" data-project="${esc(r.project)}">
           <div class="model-row-top">
             <span class="model-name">
-              <span class="label-muted tnum" style="min-width:22px;">#${idx + 1}</span>
+              <span class="label-muted tnum" style="min-width:20px;">#${idx + 1}</span>
               <span class="dot" style="background:${dot}"></span>
-              <span>${esc(r.project)}</span>
+              <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(r.project)}</span>
               ${estOnly ? '<span class="badge badge-warn">Est.</span>' : ''}
-              <span class="label-muted tnum">(${sessLbl} · ${fmtInt(r.steps)} calls)</span>
+              ${compact ? '' : `<span class="label-muted tnum">(${sessLbl} · ${fmtInt(r.steps)} calls)</span>`}
             </span>
             <span class="model-nums tnum">
-              <span class="hide-sm">In: ${fmtCompact(r.inp)}</span>
-              <span class="hide-sm">Cache: ${fmtCompact(r.cr)} (${hit}%)</span>
-              <span class="hide-sm">Out: ${fmtCompact(r.out)}</span>
+              ${compact ? '' : `<span class="hide-sm">Cache ${hit}%</span>`}
               <span style="color:var(--fg-1);font-weight:600;">${estOnly ? '~' : ''}${fmtCompact(r.total)} <span class="label-muted" style="font-weight:400;">(${pct}%)</span></span>
             </span>
           </div>
-          <div class="model-bar" style="${estOnly ? 'opacity:0.7;' : ''}">
+          <div class="model-bar" style="${estOnly ? 'opacity:0.72;' : ''}">
             <div style="width:${wCr}%;background:var(--c1)"></div>
             <div style="width:${wIn}%;background:var(--c2)"></div>
             <div style="width:${wOut}%;background:var(--c3)"></div>
@@ -730,27 +1142,56 @@ function renderProjectBreakdown() {
   });
 }
 
-function renderModelBreakdown() {
-  const scoped = getFilteredBuckets({ ignoreModel: true });
-  const map = {};
-  let grand = 0;
-  for (const b of scoped) {
-    const c = DATA.convs[b[0]];
-    const m = b[2];
-    if (!map[m]) map[m] = { model: m, inp: 0, cr: 0, out: 0, steps: 0, total: 0, isEst: c ? c[11] : 0 };
-    map[m].inp += b[3];
-    map[m].cr += b[4];
-    map[m].out += b[5];
-    map[m].steps += b[7];
-    map[m].total += b[3] + b[4] + b[5];
-    grand += b[3] + b[4] + b[5];
-  }
-  const rows = Object.values(map).sort((a, b) => b.total - a.total);
-  document.getElementById('modelCountBadge').textContent = `${rows.length} entries`;
-
-  const container = document.getElementById('modelBreakdown');
-  if (rows.length === 0) {
+function renderModelListInto(container, data, opts = {}) {
+  const { style = 'bars' } = opts;
+  const rows = data.rows;
+  if (!rows.length) {
     container.innerHTML = '<div class="empty-state">No model usage in this filter window.</div>';
+    return;
+  }
+
+  if (style === 'table') {
+    container.innerHTML = `
+      <div class="table-wrap">
+        <table class="compact-table">
+          <thead>
+            <tr>
+              <th>Model</th>
+              <th class="num">Calls</th>
+              <th class="num">Cache %</th>
+              <th class="num">Total</th>
+              <th class="num">Share</th>
+            </tr>
+          </thead>
+          <tbody class="tnum">
+            ${rows
+              .map((r, idx) => {
+                const sel = state.model === r.model;
+                const pct = data.grand > 0 ? ((r.total / data.grand) * 100).toFixed(1) : '0.0';
+                const hit = r.inp + r.cr > 0 ? ((r.cr / (r.inp + r.cr)) * 100).toFixed(0) : '0';
+                const dot = SERIES_COLORS[idx % SERIES_COLORS.length];
+                return `
+                  <tr data-model="${esc(r.model)}" style="${sel ? 'background:var(--accent-soft);' : ''}">
+                    <td><span class="model-name"><span class="dot" style="background:${dot}"></span>${esc(prettyModel(r.model))}</span></td>
+                    <td class="num" style="color:var(--fg-2);">${fmtInt(r.steps)}</td>
+                    <td class="num" style="color:var(--c1);">${hit}%</td>
+                    <td class="num" style="font-weight:600;">${r.isEst ? '~' : ''}${fmtCompact(r.total)}</td>
+                    <td class="num" style="color:var(--fg-3);">${pct}%</td>
+                  </tr>
+                `;
+              })
+              .join('')}
+          </tbody>
+        </table>
+      </div>
+    `;
+    container.querySelectorAll('tr[data-model]').forEach((tr) => {
+      tr.addEventListener('click', () => {
+        const m = tr.dataset.model;
+        state.model = state.model === m ? 'all' : m;
+        render();
+      });
+    });
     return;
   }
 
@@ -759,30 +1200,27 @@ function renderModelBreakdown() {
     .map((r, idx) => {
       const sel = state.model === r.model;
       const dim = state.model !== 'all' && !sel;
-      const pct = grand > 0 ? ((r.total / grand) * 100).toFixed(1) : '0.0';
+      const pct = data.grand > 0 ? ((r.total / data.grand) * 100).toFixed(1) : '0.0';
       const hit = r.inp + r.cr > 0 ? ((r.cr / (r.inp + r.cr)) * 100).toFixed(0) : '0';
       const wCr = (r.cr / maxTotal) * 100;
       const wIn = (r.inp / maxTotal) * 100;
       const wOut = (r.out / maxTotal) * 100;
       const dot = SERIES_COLORS[idx % SERIES_COLORS.length];
-
       return `
         <div class="model-row ${sel ? 'selected' : ''} ${dim ? 'dimmed' : ''}" data-model="${esc(r.model)}">
           <div class="model-row-top">
             <span class="model-name">
               <span class="dot" style="background:${dot}"></span>
-              <span>${esc(prettyModel(r.model))}</span>
+              <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(prettyModel(r.model))}</span>
               ${r.isEst ? '<span class="badge badge-warn">Est.</span>' : ''}
               <span class="label-muted tnum">(${fmtInt(r.steps)} calls)</span>
             </span>
             <span class="model-nums tnum">
-              <span class="hide-sm">In: ${fmtCompact(r.inp)}</span>
-              <span class="hide-sm">Cache: ${fmtCompact(r.cr)} (${hit}%)</span>
-              <span class="hide-sm">Out: ${fmtCompact(r.out)}</span>
+              <span class="hide-sm">Cache ${hit}%</span>
               <span style="color:var(--fg-1);font-weight:600;">${r.isEst ? '~' : ''}${fmtCompact(r.total)} <span class="label-muted" style="font-weight:400;">(${pct}%)</span></span>
             </span>
           </div>
-          <div class="model-bar" style="${r.isEst ? 'opacity:0.7;' : ''}">
+          <div class="model-bar" style="${r.isEst ? 'opacity:0.72;' : ''}">
             <div style="width:${wCr}%;background:var(--c1)"></div>
             <div style="width:${wIn}%;background:var(--c2)"></div>
             <div style="width:${wOut}%;background:var(--c3)"></div>
@@ -801,33 +1239,113 @@ function renderModelBreakdown() {
   });
 }
 
-function renderConversations() {
-  const filtered = getFilteredConvs(false);
-  filtered.sort((a, b) => {
-    switch (state.sort) {
-      case 'uncached': return b[6] - a[6];
-      case 'cache': return b[7] - a[7];
-      case 'output': return b[8] - a[8];
-      case 'steps': return b[5] - a[5];
-      case 'recent': return (b[4] || '').localeCompare(a[4] || '');
-      case 'oldest': return (a[3] || '9999').localeCompare(b[3] || '9999');
-      default: return b[6] + b[7] + b[8] - (a[6] + a[7] + a[8]);
-    }
-  });
+function buildKpiCardsHtml(s) {
+  const cards = [
+    {
+      label: s.estTot > 0 ? 'Total (Exact + Est.)' : 'Total Tokens',
+      value: fmtCompact(s.total),
+      sub: s.estTot > 0 ? `${fmtCompact(s.exactTot)} exact + ~${fmtCompact(s.estTot)} est.` : `${fmtInt(s.total)} exact`,
+      foot: s.steps > 0 ? `~${fmtCompact(s.total / s.steps)} / model call` : '—',
+      dot: 'var(--accent)',
+    },
+    {
+      label: 'Uncached Input',
+      value: fmtCompact(s.inp),
+      sub: `${s.totalIn > 0 ? ((s.inp / s.totalIn) * 100).toFixed(1) : '0.0'}% of input`,
+      foot: `${fmtInt(s.inp)} tokens`,
+      dot: 'var(--c2)',
+    },
+    {
+      label: 'Cache Read',
+      value: fmtCompact(s.cr),
+      sub: `${s.hitPct}% cache hit rate`,
+      foot: `${fmtInt(s.cr)} tokens`,
+      dot: 'var(--c1)',
+      subColor: 'var(--c1)',
+    },
+    {
+      label: 'Output Tokens',
+      value: fmtCompact(s.out),
+      sub: `${fmtCompact(s.think)} thinking (${s.thinkPct}%)`,
+      foot: `${fmtCompact(s.visibleOut)} visible response`,
+      dot: 'var(--c3)',
+    },
+    {
+      label: 'Activity',
+      value: fmtInt(s.steps),
+      sub: 'model calls',
+      foot: s.estConvs > 0 ? `${s.exactConvs} exact · ${s.estConvs} legacy` : `${s.exactConvs} exact sessions`,
+      dot: 'var(--c4)',
+    },
+  ];
+  return cards
+    .map(
+      (c) => `
+      <div class="kpi">
+        <div class="kpi-top">
+          <span>${c.label}</span>
+          <span class="dot" style="background:${c.dot}"></span>
+        </div>
+        <div class="kpi-val tnum">${c.value}</div>
+        <div class="kpi-sub tnum" style="${c.subColor ? `color:${c.subColor}` : ''}">${c.sub}</div>
+        <div class="kpi-foot tnum">${c.foot}</div>
+      </div>
+    `
+    )
+    .join('');
+}
 
-  const limit = state.showAllConvs ? filtered.length : 30;
-  const visible = filtered.slice(0, limit);
-  document.getElementById('convCountSubtitle').textContent =
-    `Showing ${visible.length} of ${filtered.length} matching sessions (click row for details, or Focus to filter entire dashboard)`;
-  document.getElementById('loadMoreWrap').classList.toggle('hidden', filtered.length <= limit);
-
-  const tbody = document.getElementById('convTableBody');
-  if (visible.length === 0) {
-    tbody.innerHTML = '<tr><td colspan="9" class="empty-state">No conversations match your filters.</td></tr>';
-    return;
+function buildThinkingCardInnerHtml(s, timelineRows) {
+  const avgThink = s.steps > 0 ? s.think / s.steps : 0;
+  const thinkPct = s.out > 0 ? (s.think / s.out) * 100 : 0;
+  const visPct = Math.max(0, 100 - thinkPct);
+  const vals = timelineRows.map((r) => r.think);
+  const maxT = Math.max(1, ...vals);
+  const sw = 340, sh = 54;
+  let spark = '<div class="label-muted" style="padding:10px 0;">No thinking token trend in window.</div>';
+  if (vals.length > 1) {
+    const pts = vals
+      .map((v, i) => `${((i / (vals.length - 1)) * sw).toFixed(1)},${(sh - 6 - (v / maxT) * (sh - 12)).toFixed(1)}`)
+      .join(' ');
+    spark = `
+      <svg width="100%" height="${sh}" viewBox="0 0 ${sw} ${sh}" style="display:block;">
+        <polyline points="${pts}" fill="none" stroke="var(--c4)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" />
+      </svg>
+    `;
   }
+  return `
+    <div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px;">
+      <div>
+        <div style="font-size:26px;font-weight:700;color:var(--c4);" class="tnum">${s.out > 0 ? s.thinkPct + '%' : '0.0%'}</div>
+        <div class="label-muted">of total output tokens</div>
+      </div>
+      <div style="text-align:right;" class="tnum">
+        <div style="font-size:14px;font-weight:600;">${fmtCompact(s.think)} <span class="label-muted" style="font-weight:400;">think</span></div>
+        <div class="label-muted">~${fmtCompact(avgThink)} / call</div>
+      </div>
+    </div>
+    <div style="margin:8px 0 4px;">
+      <div class="split-bar" style="height:10px;">
+        <div style="width:${thinkPct.toFixed(1)}%;background:var(--c4)"></div>
+        <div style="width:${visPct.toFixed(1)}%;background:var(--c3)"></div>
+      </div>
+      <div class="stat-row label-muted tnum">
+        <span>Thinking: ${fmtCompact(s.think)}</span>
+        <span>Visible: ${fmtCompact(s.visibleOut)}</span>
+      </div>
+    </div>
+    <div style="margin-top:8px;padding-top:8px;border-top:1px solid var(--bd-2);">
+      <div class="label-muted" style="margin-bottom:4px;">Thinking trend across periods</div>
+      ${spark}
+    </div>
+  `;
+}
 
-  tbody.innerHTML = visible
+function renderConvRowsHtml(visible) {
+  if (!visible.length) {
+    return '<tr><td colspan="9" class="empty-state">No conversations match your filters.</td></tr>';
+  }
+  return visible
     .map((c) => {
       const [id, title, sub, , last, steps, inp, cr, out, , models, isEst, proj] = c;
       const tot = inp + cr + out;
@@ -844,13 +1362,13 @@ function renderConversations() {
             <div class="conv-meta mono">${esc(id.slice(0, 8))} · ${esc(models.slice(0, 2).map(prettyModel).join(', '))}${models.length > 2 ? ` +${models.length - 2}` : ''}</div>
           </td>
           <td style="max-width:150px;">
-            <span class="badge proj-chip" data-proj="${esc(proj || 'No Project / General')}" style="max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer;" title="Filter by project: ${esc(proj || 'No Project / General')}">${esc(proj || 'No Project / General')}</span>
+            <span class="badge proj-chip" data-proj="${esc(proj || 'No Project / General')}" style="max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer;" title="Filter by project">${esc(proj || 'No Project / General')}</span>
           </td>
           <td class="tnum" style="color:var(--fg-2);white-space:nowrap;">${esc(last || '—')}</td>
           <td class="num tnum" style="color:var(--fg-2);">${t}${fmtInt(steps)}</td>
-          <td class="num tnum">${t}${fmtCompact(inp)}</td>
-          <td class="num tnum" style="color:var(--fg-2);">${t}${fmtCompact(cr)}</td>
-          <td class="num tnum">${t}${fmtCompact(out)}</td>
+          <td class="num tnum" style="color:var(--c2);">${t}${fmtCompact(inp)}</td>
+          <td class="num tnum" style="color:var(--c1);">${t}${fmtCompact(cr)}</td>
+          <td class="num tnum" style="color:var(--c3);">${t}${fmtCompact(out)}</td>
           <td class="num tnum" style="font-weight:600;">${t}${fmtCompact(tot)}</td>
           <td class="num">
             <button class="btn focus-conv-btn ${isFocused ? 'btn-primary' : ''}" data-focus-id="${esc(id)}" style="padding:3px 8px;">${isFocused ? 'Focused' : 'Focus'}</button>
@@ -859,7 +1377,9 @@ function renderConversations() {
       `;
     })
     .join('');
+}
 
+function wireConvTable(tbody) {
   tbody.querySelectorAll('.proj-chip').forEach((el) => {
     el.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -870,7 +1390,6 @@ function renderConversations() {
       render();
     });
   });
-
   tbody.querySelectorAll('.focus-conv-btn').forEach((btn) => {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -881,10 +1400,409 @@ function renderConversations() {
       render();
     });
   });
-
   tbody.querySelectorAll('tr[data-id]').forEach((tr) => {
     tr.addEventListener('click', () => openDetailModal(convById[tr.dataset.id]));
   });
+}
+
+function sortConvs(list) {
+  return list.sort((a, b) => {
+    switch (state.sort) {
+      case 'uncached': return b[6] - a[6];
+      case 'cache': return b[7] - a[7];
+      case 'output': return b[8] - a[8];
+      case 'steps': return b[5] - a[5];
+      case 'recent': return (b[4] || '').localeCompare(a[4] || '');
+      case 'oldest': return (a[3] || '9999').localeCompare(b[3] || '9999');
+      default: return b[6] + b[7] + b[8] - (a[6] + a[7] + a[8]);
+    }
+  });
+}
+
+// =========================================================================
+// FACE 1: SIMPLE RENDERER (Lazy — runs ONLY when state.face === 'simple')
+// =========================================================================
+
+function renderSimpleFace(summary, timelineGrouped, convs) {
+  const kpiEl = document.getElementById('simpleKpiGrid');
+  kpiEl.innerHTML = `
+    <div class="kpi">
+      <div class="kpi-top"><span>Total Tokens</span><span class="dot" style="background:var(--accent)"></span></div>
+      <div class="kpi-val kpi-val-lg tnum">${fmtCompact(summary.total)}</div>
+      <div class="kpi-sub tnum">${summary.estTot > 0 ? `${fmtCompact(summary.exactTot)} exact · ~${fmtCompact(summary.estTot)} est.` : `${fmtInt(summary.total)} exact`}</div>
+    </div>
+    <div class="kpi kpi-hero">
+      <div style="min-width:0;flex:1;">
+        <div class="kpi-top"><span>Cache Hit Rate</span></div>
+        <div class="kpi-val kpi-val-lg tnum" style="color:var(--c1);">${summary.hitPct}%</div>
+        <div class="kpi-sub tnum">${fmtCompact(summary.cr)} cached reads</div>
+      </div>
+      ${buildOrbitalDialSvg(summary.hitNum, 74, true)}
+    </div>
+    <div class="kpi">
+      <div class="kpi-top"><span>Output &amp; Thinking</span><span class="dot" style="background:var(--c3)"></span></div>
+      <div class="kpi-val kpi-val-lg tnum">${fmtCompact(summary.out)}</div>
+      <div class="kpi-sub tnum" style="color:var(--c4);">${fmtCompact(summary.think)} thinking (${summary.thinkPct}%)</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-top"><span>Model Calls</span><span class="dot" style="background:var(--c4)"></span></div>
+      <div class="kpi-val kpi-val-lg tnum">${fmtInt(summary.steps)}</div>
+      <div class="kpi-sub tnum">${summary.exactConvs} exact${summary.estConvs > 0 ? ` · ${summary.estConvs} legacy` : ' sessions'}</div>
+    </div>
+  `;
+
+  document.getElementById('simpleTimelineHeading').textContent =
+    state.granularity === 'month' ? 'Monthly Usage Timeline' : 'Daily Usage Timeline';
+  document.getElementById('simpleTimelineLegend').innerHTML = buildTimelineLegendHtml('all');
+  renderTimelineInto(document.getElementById('simpleTimelineContainer'), timelineGrouped, {
+    style: 'stacked',
+    mode: 'all',
+    plotH: 175,
+  });
+
+  const projData = groupProjects();
+  document.getElementById('simpleProjCount').textContent = `${projData.rows.length} projects`;
+  renderProjectListInto(document.getElementById('simpleTopProjects'), projData, {
+    limit: 5,
+    style: 'bars',
+    compact: true,
+  });
+
+  const topChats = [...convs].sort((a, b) => b[6] + b[7] + b[8] - (a[6] + a[7] + a[8])).slice(0, 5);
+  document.getElementById('simpleChatCount').textContent = `${convs.length} matching`;
+  const chatWrap = document.getElementById('simpleTopChats');
+  if (!topChats.length) {
+    chatWrap.innerHTML = '<div class="empty-state">No conversations in this filter window.</div>';
+  } else {
+    chatWrap.innerHTML = topChats
+      .map((c) => {
+        const [id, title, sub, , last, , inp, cr, out, , , isEst, proj] = c;
+        const tot = inp + cr + out;
+        const isFocused = state.conversationId === id;
+        return `
+          <div class="simple-chat-row" data-id="${esc(id)}">
+            <div style="min-width:0;flex:1;">
+              <div style="display:flex;align-items:center;gap:6px;">
+                ${isEst ? '<span class="badge badge-warn">Est.</span>' : ''}
+                ${sub ? '<span class="badge">Sub</span>' : ''}
+                <span class="conv-title" style="max-width:260px;">${esc(title)}</span>
+              </div>
+              <div class="conv-meta">${esc(proj || 'No Project / General')} · ${esc(last || '—')}</div>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">
+              <span class="tnum" style="font-weight:600;">${isEst ? '~' : ''}${fmtCompact(tot)}</span>
+              <button class="btn focus-conv-btn ${isFocused ? 'btn-primary' : ''}" data-focus-id="${esc(id)}" style="padding:3px 8px;">${isFocused ? 'Focused' : 'Focus'}</button>
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+
+    chatWrap.querySelectorAll('.focus-conv-btn').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const id = btn.dataset.focusId;
+        state.conversationId = state.conversationId === id ? null : id;
+        state.granularity = state.conversationId ? 'day' : 'month';
+        state.selectedPeriod = null;
+        render();
+      });
+    });
+    chatWrap.querySelectorAll('.simple-chat-row[data-id]').forEach((row) => {
+      row.addEventListener('click', () => openDetailModal(convById[row.dataset.id]));
+    });
+  }
+}
+
+// =========================================================================
+// FACE 2: CUSTOMIZABLE RENDERER (Lazy — renders ONLY enabled widgets!)
+// =========================================================================
+
+function renderCustomizableFace(summary, timelineGrouped, convs) {
+  const grid = document.getElementById('customGrid');
+  const w = state.custom.widgets;
+  const activeCount = Object.values(w).filter(Boolean).length;
+
+  if (activeCount === 0) {
+    grid.innerHTML =
+      '<div class="card span-full empty-state">All widgets are hidden. Enable widgets in the <strong>Customize Charts</strong> panel.</div>';
+    return;
+  }
+
+  const parts = [];
+  if (w.kpis) {
+    parts.push(`<section class="span-full kpi-grid" id="custKpis">${buildKpiCardsHtml(summary)}</section>`);
+  }
+  if (w.timeline) {
+    const tType = state.custom.timelineType;
+    parts.push(`
+      <article class="card ${!w.composition ? 'span-full' : ''}" style="display:flex;flex-direction:column;">
+        <div class="card-head">
+          <div>
+            <h2>${state.granularity === 'month' ? 'Monthly' : 'Daily'} Usage Timeline</h2>
+            <p>Click any period to filter</p>
+          </div>
+          <div style="display:flex;flex-wrap:wrap;gap:5px;">
+            <div class="seg" data-inline-gran>
+              <button class="seg-btn ${state.granularity === 'month' ? 'active' : ''}" data-gran="month">M</button>
+              <button class="seg-btn ${state.granularity === 'day' ? 'active' : ''}" data-gran="day">D</button>
+            </div>
+            <div class="seg" data-inline-timeline>
+              <button class="seg-btn ${tType === 'stacked' ? 'active' : ''}" data-val="stacked">Bar</button>
+              <button class="seg-btn ${tType === 'area' ? 'active' : ''}" data-val="area">Area</button>
+              <button class="seg-btn ${tType === 'line' ? 'active' : ''}" data-val="line">Line</button>
+              <button class="seg-btn ${tType === 'heatmap' ? 'active' : ''}" data-val="heatmap">Heat</button>
+            </div>
+          </div>
+        </div>
+        <div class="legend">${buildTimelineLegendHtml(state.chartMode)}</div>
+        <div id="custTimelineSlot" class="scroll-x" style="min-height:210px;"></div>
+      </article>
+    `);
+  }
+  if (w.composition) {
+    const cType = state.custom.compositionType;
+    const compVis =
+      cType === 'orbital'
+        ? buildOrbitalDialSvg(summary.hitNum, 158, false)
+        : cType === 'donut'
+          ? buildDonutSvg(summary, 158)
+          : cType === 'treemap'
+            ? buildTreemapSvg(summary)
+            : buildStripCompositionHtml(summary);
+    parts.push(`
+      <article class="card ${!w.timeline ? 'span-full' : ''}" style="display:flex;flex-direction:column;justify-content:space-between;gap:10px;">
+        <div class="card-head" style="margin-bottom:0;">
+          <div>
+            <h2>Token Composition</h2>
+            <p>Efficiency &amp; breakdown</p>
+          </div>
+          <div class="seg" data-inline-comp>
+            <button class="seg-btn ${cType === 'orbital' ? 'active' : ''}" data-val="orbital">Orbital</button>
+            <button class="seg-btn ${cType === 'donut' ? 'active' : ''}" data-val="donut">Donut</button>
+            <button class="seg-btn ${cType === 'treemap' ? 'active' : ''}" data-val="treemap">Tree</button>
+            <button class="seg-btn ${cType === 'strip' ? 'active' : ''}" data-val="strip">Strip</button>
+          </div>
+        </div>
+        <div class="donut-wrap">${compVis}</div>
+        <div class="comp-stats">${buildCompositionStatsHtml(summary)}</div>
+      </article>
+    `);
+  }
+  if (w.thinking) {
+    parts.push(`
+      <article class="card">
+        <div class="card-head">
+          <div>
+            <h2>Thinking vs. Visible Output</h2>
+            <p>Reasoning share &amp; trajectory</p>
+          </div>
+        </div>
+        ${buildThinkingCardInnerHtml(summary, timelineGrouped.rows)}
+      </article>
+    `);
+  }
+  if (w.projects) {
+    const bType = state.custom.breakdownType;
+    parts.push(`
+      <article class="card">
+        <div class="card-head">
+          <div>
+            <h2>Usage by Project</h2>
+            <p>Click any project to filter</p>
+          </div>
+          <div class="seg" data-inline-breakdown>
+            <button class="seg-btn ${bType === 'bars' ? 'active' : ''}" data-val="bars">Bars</button>
+            <button class="seg-btn ${bType === 'table' ? 'active' : ''}" data-val="table">Table</button>
+          </div>
+        </div>
+        <div id="custProjectsSlot" class="model-list"></div>
+      </article>
+    `);
+  }
+  if (w.models) {
+    const bType = state.custom.breakdownType;
+    parts.push(`
+      <article class="card">
+        <div class="card-head">
+          <div>
+            <h2>Usage by Model</h2>
+            <p>Click any model to filter</p>
+          </div>
+          <div class="seg" data-inline-breakdown>
+            <button class="seg-btn ${bType === 'bars' ? 'active' : ''}" data-val="bars">Bars</button>
+            <button class="seg-btn ${bType === 'table' ? 'active' : ''}" data-val="table">Table</button>
+          </div>
+        </div>
+        <div id="custModelsSlot" class="model-list"></div>
+      </article>
+    `);
+  }
+  if (w.conversations) {
+    const sorted = sortConvs([...convs]);
+    const vis = sorted.slice(0, 15);
+    parts.push(`
+      <article class="card span-full">
+        <div class="card-head">
+          <div>
+            <h2>Conversations Explorer</h2>
+            <p>Showing top ${vis.length} of ${sorted.length} matching sessions (click row for details)</p>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Conversation</th>
+                <th>Project</th>
+                <th>Last Active</th>
+                <th class="num">Calls</th>
+                <th class="num">Uncached In</th>
+                <th class="num">Cache Read</th>
+                <th class="num">Output</th>
+                <th class="num">Total</th>
+                <th class="num">Focus</th>
+              </tr>
+            </thead>
+            <tbody id="custConvTbody">${renderConvRowsHtml(vis)}</tbody>
+          </table>
+        </div>
+      </article>
+    `);
+  }
+
+  grid.innerHTML = parts.join('');
+
+  // Mount dynamic SVG/interactive slots ONLY for enabled widgets
+  if (w.timeline) {
+    const slot = document.getElementById('custTimelineSlot');
+    if (slot) {
+      renderTimelineInto(slot, timelineGrouped, {
+        style: state.custom.timelineType,
+        mode: state.chartMode,
+        plotH: 170,
+      });
+    }
+  }
+  if (w.projects) {
+    const slot = document.getElementById('custProjectsSlot');
+    if (slot) {
+      renderProjectListInto(slot, groupProjects(), {
+        limit: 8,
+        style: state.custom.breakdownType,
+        compact: true,
+      });
+    }
+  }
+  if (w.models) {
+    const slot = document.getElementById('custModelsSlot');
+    if (slot) {
+      renderModelListInto(slot, groupModels(), { style: state.custom.breakdownType });
+    }
+  }
+  if (w.conversations) {
+    const tb = document.getElementById('custConvTbody');
+    if (tb) wireConvTable(tb);
+  }
+
+  // Inline card-level switcher listeners
+  grid.querySelectorAll('[data-inline-gran] [data-gran]').forEach((b) => {
+    b.addEventListener('click', () => {
+      state.granularity = b.dataset.gran;
+      state.selectedPeriod = null;
+      render();
+    });
+  });
+  grid.querySelectorAll('[data-inline-timeline] [data-val]').forEach((b) => {
+    b.addEventListener('click', () => {
+      state.custom.timelineType = b.dataset.val;
+      savePrefs(true);
+      render();
+    });
+  });
+  grid.querySelectorAll('[data-inline-comp] [data-val]').forEach((b) => {
+    b.addEventListener('click', () => {
+      state.custom.compositionType = b.dataset.val;
+      savePrefs(true);
+      render();
+    });
+  });
+  grid.querySelectorAll('[data-inline-breakdown] [data-val]').forEach((b) => {
+    b.addEventListener('click', () => {
+      state.custom.breakdownType = b.dataset.val;
+      savePrefs(true);
+      render();
+    });
+  });
+}
+
+// =========================================================================
+// FACE 3: FULL DETAILED RENDERER (Lazy — runs ONLY when state.face === 'detailed')
+// =========================================================================
+
+function renderDetailedFace(summary, timelineGrouped, convs) {
+  document.getElementById('kpiGrid').innerHTML = buildKpiCardsHtml(summary);
+
+  document.getElementById('timelineHeading').textContent =
+    state.granularity === 'month' ? 'Monthly Usage Timeline' : 'Daily Usage Timeline';
+  document.getElementById('timelineLegend').innerHTML = buildTimelineLegendHtml(state.chartMode);
+  renderTimelineInto(document.getElementById('timelineContainer'), timelineGrouped, {
+    style: 'stacked',
+    mode: state.chartMode,
+    plotH: 192,
+  });
+
+  document.getElementById('donutContainer').innerHTML = buildOrbitalDialSvg(summary.hitNum, 166, false);
+  document.getElementById('compositionStats').innerHTML = buildCompositionStatsHtml(summary);
+
+  const projData = groupProjects();
+  document.getElementById('projectCountBadge').textContent = `${projData.rows.length} projects`;
+  const toggleBtn = document.getElementById('toggleAllProjectsBtn');
+  if (projData.rows.length > 10) {
+    toggleBtn.classList.remove('hidden');
+    toggleBtn.textContent = state.showAllProjects ? 'Show Top 10' : `Show All (${projData.rows.length})`;
+  } else {
+    toggleBtn.classList.add('hidden');
+  }
+  renderProjectListInto(document.getElementById('projectBreakdown'), projData, {
+    limit: state.showAllProjects ? null : 10,
+    style: 'bars',
+  });
+
+  const modData = groupModels();
+  document.getElementById('modelCountBadge').textContent = `${modData.rows.length} entries`;
+  renderModelListInto(document.getElementById('modelBreakdown'), modData, { style: 'bars' });
+
+  renderDetailedConversations(convs);
+}
+
+function renderDetailedConversations(preFiltered) {
+  const filtered = sortConvs([...(preFiltered || getFilteredConvs(false))]);
+  const limit = state.showAllConvs ? filtered.length : 30;
+  const visible = filtered.slice(0, limit);
+  document.getElementById('convCountSubtitle').textContent =
+    `Showing ${visible.length} of ${filtered.length} matching sessions (click row for details, or Focus to filter entire dashboard)`;
+  document.getElementById('loadMoreWrap').classList.toggle('hidden', filtered.length <= limit);
+
+  const tbody = document.getElementById('convTableBody');
+  tbody.innerHTML = renderConvRowsHtml(visible);
+  wireConvTable(tbody);
+}
+
+// =========================================================================
+// TOOLTIP, MODAL, EXPORT, AND MASTER RENDER LOOP
+// =========================================================================
+
+function moveTooltip(e) {
+  const tooltip = document.getElementById('tooltip');
+  const pad = 14;
+  let x = e.clientX + pad;
+  let y = e.clientY + pad;
+  const rect = tooltip.getBoundingClientRect();
+  if (x + rect.width > window.innerWidth - 8) x = e.clientX - rect.width - pad;
+  if (y + rect.height > window.innerHeight - 8) y = e.clientY - rect.height - pad;
+  tooltip.style.left = Math.max(8, x) + 'px';
+  tooltip.style.top = Math.max(8, y) + 'px';
 }
 
 function openDetailModal(c) {
@@ -913,9 +1831,9 @@ function openDetailModal(c) {
     <div class="modal-grid tnum">
       <div class="modal-box"><div class="label-muted">Total Tokens</div><div style="font-size:16px;font-weight:700;margin-top:2px;">${t}${fmtInt(tot)}</div></div>
       <div class="modal-box"><div class="label-muted">Model Calls</div><div style="font-size:16px;font-weight:700;margin-top:2px;">${t}${fmtInt(steps)}</div></div>
-      <div class="modal-box"><div class="label-muted">Uncached Input</div><div style="font-weight:600;margin-top:2px;">${t}${fmtInt(inp)}</div></div>
-      <div class="modal-box"><div class="label-muted">Cache Read (${hit}%)</div><div style="font-weight:600;margin-top:2px;">${t}${fmtInt(cr)}</div></div>
-      <div class="modal-box"><div class="label-muted">Output (Think / Visible)</div><div style="font-weight:600;margin-top:2px;">${t}${fmtInt(out)} <span class="label-muted" style="font-weight:400;">(${t}${fmtCompact(think)} / ${t}${fmtCompact(Math.max(0, out - think))})</span></div></div>
+      <div class="modal-box"><div class="label-muted">Uncached Input</div><div style="font-weight:600;margin-top:2px;color:var(--c2);">${t}${fmtInt(inp)}</div></div>
+      <div class="modal-box"><div class="label-muted">Cache Read (${hit}%)</div><div style="font-weight:600;margin-top:2px;color:var(--c1);">${t}${fmtInt(cr)}</div></div>
+      <div class="modal-box"><div class="label-muted">Output (Think / Visible)</div><div style="font-weight:600;margin-top:2px;color:var(--c3);">${t}${fmtInt(out)} <span class="label-muted" style="font-weight:400;">(${t}${fmtCompact(think)} / ${t}${fmtCompact(Math.max(0, out - think))})</span></div></div>
       <div class="modal-box"><div class="label-muted">Active Dates</div><div style="font-weight:600;margin-top:2px;">${esc(first === last ? first : `${first} → ${last}`)}</div></div>
     </div>
     <div>
@@ -979,21 +1897,107 @@ function exportCsv() {
 
 function render() {
   if (!DATA) return;
-  updateControlStyles();
+  document.getElementById('tooltip').classList.add('hidden');
+  updateControls();
+
   const scoped = getFilteredBuckets();
   const timelineBuckets = getFilteredBuckets({ ignorePeriod: true });
-  const convs = getFilteredConvs(false);
-  renderKPIs(scoped, convs);
-  renderTimeline(timelineBuckets);
-  renderComposition(scoped);
-  renderProjectBreakdown();
-  renderModelBreakdown();
-  renderConversations();
+  const convs = getFilteredConvs(false, state.face !== 'detailed');
+  const summary = summarizeBuckets(scoped, convs);
+  const timelineGrouped = groupTimeline(timelineBuckets, state.granularity === 'month');
+
+  if (state.face === 'simple') {
+    renderSimpleFace(summary, timelineGrouped, convs);
+  } else if (state.face === 'customizable') {
+    renderCustomizableFace(summary, timelineGrouped, convs);
+  } else {
+    renderDetailedFace(summary, timelineGrouped, convs);
+  }
+  lastRenderWidth = window.innerWidth;
 }
 
 function initStaticControls(app) {
+  // 3-Face Mode Switcher
+  document.getElementById('modeSwitcher').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-face]');
+    if (!btn || btn.dataset.face === state.face) return;
+    state.face = btn.dataset.face;
+    if (state.face === 'simple' && (state.range === '2026-H2' || state.range === 'legacy')) {
+      state.range = 'all';
+    }
+    savePrefs(false);
+    render();
+  });
+
+  // Customize Drawer Controls
+  const wt = document.getElementById('widgetToggles');
+  wt.innerHTML = WIDGET_META.map(
+    (item) => `
+      <label class="toggle-row">
+        <span>${item.label}</span>
+        <input type="checkbox" data-widget="${item.id}" ${state.custom.widgets[item.id] ? 'checked' : ''} />
+      </label>
+    `
+  ).join('');
+
+  wt.addEventListener('change', (e) => {
+    const id = e.target.dataset?.widget;
+    if (!id) return;
+    state.custom.widgets[id] = e.target.checked;
+    savePrefs(true);
+    render();
+  });
+
+  document.getElementById('pickTimelineType').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-val]');
+    if (!b) return;
+    state.custom.timelineType = b.dataset.val;
+    savePrefs(true);
+    render();
+  });
+  document.getElementById('pickCompType').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-val]');
+    if (!b) return;
+    state.custom.compositionType = b.dataset.val;
+    savePrefs(true);
+    render();
+  });
+  document.getElementById('pickBreakdownType').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-val]');
+    if (!b) return;
+    state.custom.breakdownType = b.dataset.val;
+    savePrefs(true);
+    render();
+  });
+  document.getElementById('pickDensity').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-val]');
+    if (!b) return;
+    state.custom.density = b.dataset.val;
+    savePrefs(true);
+    render();
+  });
+  document.getElementById('resetCustomBtn').addEventListener('click', () => {
+    state.custom = {
+      ...DEFAULT_CUSTOM,
+      widgets: { ...DEFAULT_CUSTOM.widgets },
+    };
+    savePrefs(true);
+    render();
+  });
+  document.getElementById('customizeToggleBtn').addEventListener('click', () => {
+    state.custom.drawerOpen = !state.custom.drawerOpen;
+    savePrefs(false);
+    render();
+  });
+  document.getElementById('closeDrawerBtn').addEventListener('click', () => {
+    state.custom.drawerOpen = false;
+    savePrefs(false);
+    render();
+  });
+
+  // Global Filter Controls
   const ranges = [
-    { id: 'all', label: "All Time (Nov '25–Dec '26)" },
+    { id: 'all', label: 'All Time' },
     { id: '2026-H2', label: "Jun–Dec '26 (Exact)" },
     { id: 'legacy', label: "Nov '25–May '26 (Legacy)" },
     { id: '30d', label: 'Last 30d' },
@@ -1020,7 +2024,7 @@ function initStaticControls(app) {
     { id: 'main', label: 'Main' },
     { id: 'sub', label: 'Subagents' },
   ]
-    .map((s) => `<button class="pill session-pill" data-session="${s.id}">${s.label}</button>`)
+    .map((s) => `<button class="seg-btn session-pill" data-session="${s.id}">${s.label}</button>`)
     .join('');
   sp.addEventListener('click', (e) => {
     const btn = e.target.closest('[data-session]');
@@ -1029,20 +2033,23 @@ function initStaticControls(app) {
     render();
   });
 
-  const gp = document.getElementById('granularityPills');
-  gp.innerHTML = [
-    { id: 'month', label: 'Monthly' },
-    { id: 'day', label: 'Daily' },
-  ]
-    .map((g) => `<button class="pill gran-pill" data-gran="${g.id}">${g.label}</button>`)
-    .join('');
-  gp.addEventListener('click', (e) => {
-    const btn = e.target.closest('[data-gran]');
-    if (!btn) return;
-    state.granularity = btn.dataset.gran;
-    state.selectedPeriod = null;
-    render();
-  });
+  const wireGran = (el) => {
+    el.innerHTML = [
+      { id: 'month', label: 'Monthly' },
+      { id: 'day', label: 'Daily' },
+    ]
+      .map((g) => `<button class="seg-btn gran-pill" data-gran="${g.id}">${g.label}</button>`)
+      .join('');
+    el.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-gran]');
+      if (!btn) return;
+      state.granularity = btn.dataset.gran;
+      state.selectedPeriod = null;
+      render();
+    });
+  };
+  wireGran(document.getElementById('granularityPills'));
+  wireGran(document.getElementById('simpleGranSeg'));
 
   const cmp = document.getElementById('chartModePills');
   cmp.innerHTML = [
@@ -1050,7 +2057,7 @@ function initStaticControls(app) {
     { id: 'noncached', label: 'Uncached + Out' },
     { id: 'steps', label: 'Calls' },
   ]
-    .map((m) => `<button class="pill mode-pill" data-mode="${m.id}">${m.label}</button>`)
+    .map((m) => `<button class="seg-btn mode-pill" data-mode="${m.id}">${m.label}</button>`)
     .join('');
   cmp.addEventListener('click', (e) => {
     const btn = e.target.closest('[data-mode]');
@@ -1074,14 +2081,21 @@ function initStaticControls(app) {
     if (!state.includeLegacy && state.model === 'legacy-pb-estimated') state.model = 'all';
     render();
   });
+
+  // Debounced search for zero jank on large histories
+  let searchTimer = null;
   document.getElementById('searchInput').addEventListener('input', (e) => {
     state.search = e.target.value;
     state.showAllConvs = false;
-    renderConversations();
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => {
+      if (state.face === 'detailed') renderDetailedConversations();
+    }, 110);
   });
+
   document.getElementById('sortSelect').addEventListener('change', (e) => {
     state.sort = e.target.value;
-    renderConversations();
+    if (state.face === 'detailed') renderDetailedConversations();
   });
   document.getElementById('resetBtn').addEventListener('click', () => {
     state.range = 'all';
@@ -1108,11 +2122,11 @@ function initStaticControls(app) {
   });
   document.getElementById('toggleAllProjectsBtn').addEventListener('click', () => {
     state.showAllProjects = !state.showAllProjects;
-    renderProjectBreakdown();
+    render();
   });
   document.getElementById('loadMoreBtn').addEventListener('click', () => {
     state.showAllConvs = true;
-    renderConversations();
+    renderDetailedConversations();
   });
   document.getElementById('exportCsvBtn').addEventListener('click', exportCsv);
 
@@ -1122,10 +2136,12 @@ function initStaticControls(app) {
     if (e.target === modal) modal.classList.add('hidden');
   });
 
+  // Live Refresh MCP tool
   const refreshBtn = document.getElementById('refreshBtn');
   refreshBtn.addEventListener('click', async () => {
     refreshBtn.disabled = true;
-    refreshBtn.textContent = 'Scanning...';
+    const span = refreshBtn.querySelector('span');
+    if (span) span.textContent = 'Scanning...';
     try {
       const res = await app.callServerTool({ name: 'refresh_token_usage', arguments: {} });
       if (res?.structuredContent) applyData(res.structuredContent);
@@ -1133,15 +2149,14 @@ function initStaticControls(app) {
       document.getElementById('subtitle').textContent = `Refresh failed: ${err?.message || err}`;
     } finally {
       refreshBtn.disabled = false;
-      refreshBtn.textContent = 'Refresh Live';
+      if (span) span.textContent = 'Refresh Live';
     }
   });
 
   const wireBannerLinks = (banner, relUrl) => {
     const openRelBtn = document.getElementById('openRelBtn');
     if (openRelBtn) {
-      const canOpen = Boolean(app.getHostCapabilities()?.openLinks);
-      if (!canOpen) {
+      if (!app.getHostCapabilities()?.openLinks) {
         openRelBtn.classList.add('hidden');
       } else {
         openRelBtn.addEventListener('click', () => app.openLink({ url: relUrl }));
@@ -1208,11 +2223,10 @@ function initStaticControls(app) {
         const ver = rl.runningVersion || targetVersion || currentVersion;
         document.getElementById('versionBadge').textContent = `v${ver}`;
 
-        // Refresh dashboard data from the newly reloaded server module
         try {
           const refRes = await app.callServerTool({ name: 'refresh_token_usage', arguments: {} });
           if (refRes?.structuredContent?.convs) {
-            ingestData(refRes.structuredContent);
+            applyData(refRes.structuredContent);
           }
         } catch {}
 
@@ -1220,8 +2234,8 @@ function initStaticControls(app) {
         const detail = rl.routerRestartRequired
           ? 'New server tools were added — restart <strong>token-usage_token-usage</strong> in MCP Servers settings to expose them.'
           : rl.uiChanged
-          ? 'Server reloaded live! Close and reopen the <strong>Token Usage</strong> tab to load the updated UI.'
-          : 'Plugin server restarted live — you are now running the latest version.';
+            ? 'Server reloaded live! Close and reopen the <strong>Token Usage</strong> tab to load the updated UI.'
+            : 'Plugin server restarted live — you are now running the latest version.';
         banner.innerHTML = `
           <div style="display:flex;flex-direction:column;gap:3px;min-width:0;">
             <div><strong style="color:var(--success);">Loaded v${esc(ver)}!</strong></div>
@@ -1276,6 +2290,7 @@ function initStaticControls(app) {
     }, 1000);
   };
 
+  // Opt-in Update Checker & Installer
   const checkUpdateBtn = document.getElementById('checkUpdateBtn');
   checkUpdateBtn.addEventListener('click', async () => {
     checkUpdateBtn.disabled = true;
@@ -1302,7 +2317,7 @@ function initStaticControls(app) {
         const pendingVer = info.pendingVersion || info.diskVersion || info.latestVersion || 'latest';
         triggerAutoReloadFn({
           targetVersion: pendingVer,
-          currentVersion: info.currentVersion || '1.2.2',
+          currentVersion: info.currentVersion || '1.3.0',
           titleHtml: `<strong style="color:var(--accent);">Update v${esc(pendingVer)} is already installed</strong> <span class="label-muted">(running v${esc(info.currentVersion)})</span>`,
           releaseUrl: relUrl,
         });
@@ -1332,14 +2347,12 @@ function initStaticControls(app) {
               arguments: targetTag ? { tag: targetTag } : {},
             });
             const up = upRes?.structuredContent || {};
-            if (!up.ok) {
-              throw new Error(up.error || 'Unknown update error');
-            }
+            if (!up.ok) throw new Error(up.error || 'Unknown update error');
             const ver = up.installedVersion || info.latestVersion || 'latest';
             document.getElementById('versionBadge').textContent = `v${ver}`;
             triggerAutoReloadFn({
               targetVersion: ver,
-              currentVersion: info.currentVersion || '1.2.2',
+              currentVersion: info.currentVersion || '1.3.0',
               titleHtml: `<strong style="color:var(--success);">Updated to v${esc(ver)}!</strong> <span class="label-muted">(via ${esc(up.method || 'auto')})</span>`,
               releaseUrl: relUrl,
             });
@@ -1354,7 +2367,7 @@ function initStaticControls(app) {
       } else {
         banner.style.borderColor = 'var(--success)';
         banner.innerHTML = `
-          <div><strong style="color:var(--success);">Up to date</strong> <span class="label-muted">(v${esc(info.currentVersion || '1.2.2')} is the latest release)</span></div>
+          <div><strong style="color:var(--success);">Up to date</strong> <span class="label-muted">(v${esc(info.currentVersion || '1.3.0')} is the latest release)</span></div>
           <div style="display:flex;gap:6px;align-items:center;">
             <button id="openRelBtn" class="btn">Releases</button>
             <button id="closeBannerBtn" class="btn">&times;</button>
@@ -1374,16 +2387,45 @@ function initStaticControls(app) {
     }
   });
 
+  // rAF-throttled, width-guarded resize handler (only redraws visible timeline)
+  let resizeRaf = 0;
   window.addEventListener('resize', () => {
-    if (DATA) renderTimeline(getFilteredBuckets({ ignorePeriod: true }));
+    if (!DATA || Math.abs(window.innerWidth - lastRenderWidth) < 20) return;
+    cancelAnimationFrame(resizeRaf);
+    resizeRaf = requestAnimationFrame(() => {
+      lastRenderWidth = window.innerWidth;
+      const tb = getFilteredBuckets({ ignorePeriod: true });
+      const grouped = groupTimeline(tb, state.granularity === 'month');
+      if (state.face === 'simple') {
+        renderTimelineInto(document.getElementById('simpleTimelineContainer'), grouped, {
+          style: 'stacked',
+          mode: 'all',
+          plotH: 175,
+        });
+      } else if (state.face === 'customizable' && state.custom.widgets.timeline) {
+        const slot = document.getElementById('custTimelineSlot');
+        if (slot) {
+          renderTimelineInto(slot, grouped, {
+            style: state.custom.timelineType,
+            mode: state.chartMode,
+            plotH: 170,
+          });
+        }
+      } else if (state.face === 'detailed') {
+        renderTimelineInto(document.getElementById('timelineContainer'), grouped, {
+          style: 'stacked',
+          mode: state.chartMode,
+          plotH: 192,
+        });
+      }
+    });
   });
 }
 
 // Connect via MCP Apps SDK
-const app = new App({ name: 'Token Usage', version: '1.2.2' }, {});
+const app = new App({ name: 'Token Usage', version: '1.3.0' }, {});
 initStaticControls(app);
 
-// Register handlers BEFORE connecting so no notifications are missed
 app.ontoolinput = () => {
   if (!DATA) {
     document.getElementById('loadingBox').textContent = 'Scanning local Antigravity conversation logs...';

@@ -18,7 +18,7 @@ const PLUGIN_ROOT = fs.existsSync(path.join(__dirname, 'plugin.json'))
   ? __dirname
   : path.resolve(__dirname, '..');
 
-export const APP_VERSION = '1.2.2';
+export const APP_VERSION = '1.3.0';
 export const ROUTER_API_VERSION = 1;
 
 const REPO_SLUG = 'tawfeekkamel/antigravity-token-usage';

@@ -7,122 +7,267 @@
   <style>
     *, *::before, *::after { box-sizing: border-box; }
     :root {
-      --bg-1: var(--color-background-primary, #ffffff);
-      --bg-2: var(--color-background-secondary, #f8fafc);
-      --bg-3: var(--color-background-tertiary, #f1f5f9);
-      --fg-1: var(--color-text-primary, #0f172a);
-      --fg-2: var(--color-text-secondary, #475569);
+      /* Stellar Glass — Light Adaptation (synced with Antigravity host vars when present) */
+      --bg-1: var(--color-background-primary, #f5faff);
+      --bg-2: var(--color-background-secondary, #eef4f9);
+      --bg-3: var(--color-background-tertiary, #e4e9ee);
+      --card-bg: linear-gradient(155deg, rgba(255, 255, 255, 0.92) 0%, rgba(239, 244, 249, 0.94) 100%);
+      --card-specular: rgba(255, 255, 255, 0.9);
+      --card-shadow: 0 2px 10px rgba(15, 23, 42, 0.05);
+      --fg-1: var(--color-text-primary, #141a21);
+      --fg-2: var(--color-text-secondary, #42505c);
       --fg-3: var(--color-text-tertiary, #64748b);
-      --bd-1: var(--color-border-primary, #cbd5e1);
-      --bd-2: var(--color-border-secondary, #e2e8f0);
-      --accent: var(--color-ring-primary, #2563eb);
+      --bd-1: var(--color-border-primary, #c5d2dc);
+      --bd-2: var(--color-border-secondary, #dce5ed);
+      --accent: var(--color-ring-primary, #0284c7);
+      --accent-soft: rgba(2, 132, 199, 0.12);
+      --on-accent: #ffffff;
       --success: var(--color-text-success, #059669);
       --warning: var(--color-text-warning, #d97706);
-      --c1: #3b82f6; /* Cache Read */
-      --c2: #10b981; /* Uncached Input */
-      --c3: #f59e0b; /* Output */
-      --c4: #8b5cf6; /* Steps */
-      --c5: #ec4899; /* Subagents */
-      --c6: #06b6d4;
+      /* Semantic Prism Telemetry Series */
+      --c1: #059669; /* Cache Read (Aurora Emerald) */
+      --c2: #db2777; /* Uncached Input (Stellar Rose) */
+      --c3: #7c3aed; /* Output (Nebula Violet) */
+      --c4: #0284c7; /* Thinking / Calls (Starlight Cyan) */
+      --c5: #d97706; /* Subagents (Solar Amber) */
+      --c6: #64748b; /* Legacy Est. */
+      --canvas-fx:
+        radial-gradient(ellipse 55% 32% at 75% 4%, rgba(2, 132, 199, 0.07), transparent 68%),
+        radial-gradient(ellipse 45% 28% at 18% 92%, rgba(124, 58, 237, 0.05), transparent 68%);
     }
     html[data-theme="dark"], html.dark {
-      --bg-1: var(--color-background-primary, #0f172a);
-      --bg-2: var(--color-background-secondary, #1e293b);
-      --bg-3: var(--color-background-tertiary, #334155);
-      --fg-1: var(--color-text-primary, #f8fafc);
-      --fg-2: var(--color-text-secondary, #cbd5e1);
-      --fg-3: var(--color-text-tertiary, #94a3b8);
-      --bd-1: var(--color-border-primary, #334155);
-      --bd-2: var(--color-border-secondary, #273449);
-      --accent: var(--color-ring-primary, #60a5fa);
+      /* Stellar Glass — Dark Cosmic-Glass Defaults */
+      --bg-1: var(--color-background-primary, #0b0e14);
+      --bg-2: var(--color-background-secondary, #141920);
+      --bg-3: var(--color-background-tertiary, #222934);
+      --card-bg: linear-gradient(155deg, rgba(25, 31, 40, 0.88) 0%, rgba(16, 21, 28, 0.94) 100%);
+      --card-specular: rgba(255, 255, 255, 0.07);
+      --card-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+      --fg-1: var(--color-text-primary, #e6ecf2);
+      --fg-2: var(--color-text-secondary, #b2bec9);
+      --fg-3: var(--color-text-tertiary, #82909c);
+      --bd-1: var(--color-border-primary, #35404b);
+      --bd-2: var(--color-border-secondary, #242d37);
+      --accent: var(--color-ring-primary, #8ed5ff);
+      --accent-soft: rgba(56, 189, 248, 0.14);
+      --on-accent: #062535;
       --success: var(--color-text-success, #34d399);
       --warning: var(--color-text-warning, #fbbf24);
-      --c1: #60a5fa;
-      --c2: #34d399;
-      --c3: #fbbf24;
-      --c4: #a78bfa;
-      --c5: #f472b6;
-      --c6: #22d3ee;
+      --c1: #34d399;
+      --c2: #f472b6;
+      --c3: #a78bfa;
+      --c4: #38bdf8;
+      --c5: #fbbf24;
+      --c6: #71717a;
+      /* Zero-GPU-overhead static starfield specks + soft cosmic nebula glow */
+      --canvas-fx:
+        radial-gradient(1px 1px at 9% 14%, rgba(255, 255, 255, 0.22) 100%, transparent),
+        radial-gradient(1px 1px at 26% 36%, rgba(142, 213, 255, 0.20) 100%, transparent),
+        radial-gradient(1px 1px at 64% 11%, rgba(255, 255, 255, 0.18) 100%, transparent),
+        radial-gradient(1px 1px at 87% 26%, rgba(167, 139, 250, 0.22) 100%, transparent),
+        radial-gradient(1px 1px at 42% 76%, rgba(255, 255, 255, 0.14) 100%, transparent),
+        radial-gradient(1px 1px at 91% 82%, rgba(52, 211, 153, 0.18) 100%, transparent),
+        radial-gradient(ellipse 52% 30% at 74% 6%, rgba(56, 189, 248, 0.085), transparent 70%),
+        radial-gradient(ellipse 46% 26% at 20% 88%, rgba(167, 139, 250, 0.065), transparent 70%);
     }
+    @media (prefers-color-scheme: dark) {
+      html:not([data-theme="light"]) {
+        --bg-1: var(--color-background-primary, #0b0e14);
+        --bg-2: var(--color-background-secondary, #141920);
+        --bg-3: var(--color-background-tertiary, #222934);
+        --card-bg: linear-gradient(155deg, rgba(25, 31, 40, 0.88) 0%, rgba(16, 21, 28, 0.94) 100%);
+        --card-specular: rgba(255, 255, 255, 0.07);
+        --card-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+        --fg-1: var(--color-text-primary, #e6ecf2);
+        --fg-2: var(--color-text-secondary, #b2bec9);
+        --fg-3: var(--color-text-tertiary, #82909c);
+        --bd-1: var(--color-border-primary, #35404b);
+        --bd-2: var(--color-border-secondary, #242d37);
+        --accent: var(--color-ring-primary, #8ed5ff);
+        --accent-soft: rgba(56, 189, 248, 0.14);
+        --on-accent: #062535;
+        --success: var(--color-text-success, #34d399);
+        --warning: var(--color-text-warning, #fbbf24);
+        --c1: #34d399;
+        --c2: #f472b6;
+        --c3: #a78bfa;
+        --c4: #38bdf8;
+        --c5: #fbbf24;
+        --c6: #71717a;
+        --canvas-fx:
+          radial-gradient(1px 1px at 9% 14%, rgba(255, 255, 255, 0.22) 100%, transparent),
+          radial-gradient(1px 1px at 26% 36%, rgba(142, 213, 255, 0.20) 100%, transparent),
+          radial-gradient(1px 1px at 64% 11%, rgba(255, 255, 255, 0.18) 100%, transparent),
+          radial-gradient(1px 1px at 87% 26%, rgba(167, 139, 250, 0.22) 100%, transparent),
+          radial-gradient(1px 1px at 42% 76%, rgba(255, 255, 255, 0.14) 100%, transparent),
+          radial-gradient(1px 1px at 91% 82%, rgba(52, 211, 153, 0.18) 100%, transparent),
+          radial-gradient(ellipse 52% 30% at 74% 6%, rgba(56, 189, 248, 0.085), transparent 70%),
+          radial-gradient(ellipse 46% 26% at 20% 88%, rgba(167, 139, 250, 0.065), transparent 70%);
+      }
+    }
+
     body {
       margin: 0;
       padding: 0;
-      background: var(--bg-1);
+      min-height: 100vh;
+      background-color: var(--bg-1);
+      background-image: var(--canvas-fx);
       color: var(--fg-1);
-      font-family: var(--font-sans, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
-      font-size: 14px;
+      font-family: var(--font-sans, "Plus Jakarta Sans", "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
+      font-size: 13px;
       line-height: 1.45;
       -webkit-font-smoothing: antialiased;
     }
     .wrap {
-      max-width: 1240px;
+      max-width: 1340px;
       margin: 0 auto;
-      padding: 18px 16px 28px;
+      padding: 16px 18px 28px;
       display: flex;
       flex-direction: column;
-      gap: 16px;
+      gap: 14px;
     }
     .tnum { font-variant-numeric: tabular-nums; }
-    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    .mono { font-family: ui-monospace, SFMono-Regular, "JetBrains Mono", Menlo, Consolas, monospace; }
+
+    /* Header & Prism Hex-Token Lockup */
     .header {
       display: flex;
       flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
-      gap: 10px;
+      gap: 12px;
       padding-bottom: 12px;
       border-bottom: 1px solid var(--bd-2);
     }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+    .logo-tile {
+      width: 34px;
+      height: 34px;
+      border-radius: 9px;
+      background: var(--card-bg);
+      border: 1px solid var(--bd-1);
+      box-shadow: inset 0 1px 0 var(--card-specular);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
     .header h1 {
       margin: 0;
-      font-size: 20px;
-      font-weight: 600;
-      letter-spacing: -0.01em;
+      font-size: 17px;
+      font-weight: 650;
+      letter-spacing: -0.015em;
     }
     .subtitle {
-      margin: 3px 0 0;
+      margin: 2px 0 0;
       font-size: 12px;
-      color: var(--fg-2);
+      color: var(--fg-3);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-width: 480px;
     }
+
+    /* Unified 3-Face Mode Switcher */
+    .mode-switcher {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      padding: 3px;
+      border-radius: 999px;
+      background: var(--bg-2);
+      border: 1px solid var(--bd-2);
+      box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.14);
+    }
+    .mode-tab {
+      appearance: none;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--fg-2);
+      border-radius: 999px;
+      padding: 5px 13px;
+      font-size: 12px;
+      font-weight: 600;
+      font-family: inherit;
+      cursor: pointer;
+      transition: background 120ms ease-out, color 120ms ease-out, border-color 120ms ease-out;
+      white-space: nowrap;
+    }
+    .mode-tab:hover { color: var(--fg-1); }
+    .mode-tab.active {
+      background: var(--bg-3);
+      color: var(--fg-1);
+      border-color: var(--bd-1);
+      box-shadow: inset 0 1px 0 var(--card-specular);
+    }
+
     .actions {
       display: flex;
       flex-wrap: wrap;
       align-items: center;
-      gap: 8px;
+      gap: 7px;
     }
     .btn {
       appearance: none;
       background: var(--bg-2);
       color: var(--fg-1);
       border: 1px solid var(--bd-1);
-      border-radius: 7px;
-      padding: 6px 11px;
+      border-radius: 8px;
+      padding: 5px 10px;
       font-size: 12px;
       font-weight: 500;
+      font-family: inherit;
       cursor: pointer;
       display: inline-flex;
       align-items: center;
-      gap: 6px;
-      transition: border-color 120ms ease, background 120ms ease;
+      gap: 5px;
+      transition: border-color 120ms ease-out, background 120ms ease-out, color 120ms ease-out;
     }
-    .btn:hover:not(:disabled) { border-color: var(--accent); }
+    .btn:hover:not(:disabled) { border-color: var(--accent); background: var(--bg-3); }
     .btn:disabled { opacity: 0.55; cursor: default; }
     .btn-primary {
       background: var(--accent);
-      color: #ffffff;
+      color: var(--on-accent);
       border-color: var(--accent);
+      font-weight: 600;
     }
+    .btn-primary:hover:not(:disabled) { filter: brightness(1.06); background: var(--accent); }
+    .btn-active {
+      background: var(--accent-soft);
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+    .btn svg { width: 13px; height: 13px; flex-shrink: 0; }
+
+    /* Stellar Glass Surfaces (zero backdrop-filter blur overhead) */
     .card {
-      background: var(--bg-2);
+      background: var(--card-bg);
       border: 1px solid var(--bd-2);
       border-radius: 12px;
-      padding: 14px;
+      padding: 15px;
       min-width: 0;
+      box-shadow: inset 0 1px 0 var(--card-specular), var(--card-shadow);
     }
+    .card-compact { padding: 12px; }
+
+    /* Filter Bar */
     .filters {
       display: flex;
       flex-direction: column;
-      gap: 10px;
+      gap: 9px;
+      padding: 11px 14px;
+    }
+    .filter-top {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
     }
     .pill-row {
       display: flex;
@@ -130,33 +275,64 @@
       gap: 6px;
       overflow-x: auto;
       white-space: nowrap;
-      padding-bottom: 2px;
+      padding-bottom: 1px;
     }
     .pill {
       appearance: none;
-      border-radius: 7px;
-      padding: 5px 10px;
+      border-radius: 999px;
+      padding: 4px 11px;
       font-size: 12px;
       font-weight: 500;
+      font-family: inherit;
       cursor: pointer;
-      border: 1px solid var(--bd-1);
-      background: var(--bg-1);
+      border: 1px solid var(--bd-2);
+      background: var(--bg-2);
       color: var(--fg-2);
       flex-shrink: 0;
-      transition: border-color 120ms ease, color 120ms ease, background 120ms ease;
+      transition: border-color 120ms ease-out, color 120ms ease-out, background 120ms ease-out;
     }
     .pill:hover { color: var(--fg-1); border-color: var(--accent); }
     .pill.active {
-      background: var(--accent);
-      color: #ffffff;
+      background: var(--accent-soft);
+      color: var(--fg-1);
       border-color: var(--accent);
+      font-weight: 600;
+    }
+    .seg {
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+      padding: 2px;
+      border-radius: 8px;
+      background: var(--bg-1);
+      border: 1px solid var(--bd-2);
+    }
+    .seg-btn {
+      appearance: none;
+      border: none;
+      background: transparent;
+      color: var(--fg-3);
+      border-radius: 6px;
+      padding: 3px 8px;
+      font-size: 12px;
+      font-weight: 500;
+      font-family: inherit;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background 120ms ease-out, color 120ms ease-out;
+    }
+    .seg-btn:hover { color: var(--fg-1); }
+    .seg-btn.active {
+      background: var(--bg-3);
+      color: var(--fg-1);
+      font-weight: 600;
     }
     .filter-sub {
       display: flex;
       flex-wrap: wrap;
       align-items: center;
       gap: 10px;
-      padding-top: 10px;
+      padding-top: 9px;
       border-top: 1px solid var(--bd-2);
       font-size: 12px;
     }
@@ -165,24 +341,25 @@
       align-items: center;
       gap: 6px;
     }
-    .label-muted { font-size: 12px; color: var(--fg-2); }
+    .label-muted { font-size: 12px; color: var(--fg-3); }
     select, input[type="search"] {
       background: var(--bg-1);
       color: var(--fg-1);
       border: 1px solid var(--bd-1);
-      border-radius: 7px;
+      border-radius: 8px;
       padding: 5px 9px;
       font-size: 12px;
       font-family: inherit;
     }
+    select:focus, input[type="search"]:focus { outline: 1px solid var(--accent); border-color: var(--accent); }
     .check-pill {
       display: inline-flex;
       align-items: center;
       gap: 6px;
-      padding: 5px 10px;
-      border-radius: 7px;
-      border: 1px solid var(--bd-1);
-      background: var(--bg-1);
+      padding: 4px 10px;
+      border-radius: 999px;
+      border: 1px solid var(--bd-2);
+      background: var(--bg-2);
       font-size: 12px;
       cursor: pointer;
       user-select: none;
@@ -192,10 +369,11 @@
       display: inline-flex;
       align-items: center;
       gap: 6px;
-      padding: 4px 10px;
-      border-radius: 7px;
+      padding: 3px 10px;
+      border-radius: 999px;
       border: 1px solid var(--accent);
-      background: var(--bg-1);
+      background: var(--accent-soft);
+      color: var(--fg-1);
       font-size: 12px;
     }
     .chip button {
@@ -207,20 +385,33 @@
       line-height: 1;
       padding: 0 2px;
     }
+
+    /* KPI Grids */
     .kpi-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
       gap: 12px;
     }
+    .kpi-grid-simple {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 14px;
+    }
     .kpi {
-      background: var(--bg-2);
+      background: var(--card-bg);
       border: 1px solid var(--bd-2);
       border-radius: 12px;
-      padding: 13px;
+      padding: 14px 15px;
       display: flex;
       flex-direction: column;
       justify-content: space-between;
       min-width: 0;
+      box-shadow: inset 0 1px 0 var(--card-specular), var(--card-shadow);
+    }
+    .kpi-hero {
+      flex-direction: row;
+      align-items: center;
+      gap: 12px;
     }
     .kpi-top {
       display: flex;
@@ -232,17 +423,18 @@
       font-weight: 500;
     }
     .dot {
-      width: 9px;
-      height: 9px;
+      width: 8px;
+      height: 8px;
       border-radius: 999px;
       flex-shrink: 0;
     }
     .kpi-val {
-      font-size: 24px;
+      font-size: 25px;
       font-weight: 700;
-      letter-spacing: -0.02em;
+      letter-spacing: -0.025em;
       margin-top: 6px;
     }
+    .kpi-val-lg { font-size: 30px; }
     .kpi-sub {
       font-size: 12px;
       color: var(--fg-2);
@@ -261,14 +453,108 @@
       overflow: hidden;
       text-overflow: ellipsis;
     }
-    .charts-grid {
+
+    /* Layout Grids */
+    .two-col, .charts-grid {
       display: grid;
       grid-template-columns: 1fr;
       gap: 14px;
     }
-    @media (min-width: 900px) {
+    @media (min-width: 860px) {
+      .two-col { grid-template-columns: 1fr 1fr; }
       .charts-grid { grid-template-columns: 2fr 1fr; }
     }
+
+    /* Customizable Layout + Right Drawer */
+    .custom-shell {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 14px;
+      align-items: start;
+    }
+    @media (min-width: 1020px) {
+      .custom-shell.drawer-open { grid-template-columns: minmax(0, 1fr) 310px; }
+    }
+    .custom-grid {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 14px;
+    }
+    @media (min-width: 820px) {
+      .custom-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    .custom-grid.density-compact { gap: 10px; }
+    .custom-grid.density-compact .card { padding: 12px; }
+    .span-full { grid-column: 1 / -1; }
+
+    .drawer {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      position: sticky;
+      top: 12px;
+    }
+    .drawer-section {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      padding-top: 10px;
+      border-top: 1px solid var(--bd-2);
+    }
+    .drawer-section:first-of-type { border-top: none; padding-top: 0; }
+    .drawer-label {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--fg-2);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .picker-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 6px;
+    }
+    .pick-opt {
+      appearance: none;
+      background: var(--bg-1);
+      color: var(--fg-2);
+      border: 1px solid var(--bd-2);
+      border-radius: 8px;
+      padding: 6px 8px;
+      font-size: 12px;
+      font-weight: 500;
+      font-family: inherit;
+      text-align: left;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      transition: border-color 120ms ease-out, background 120ms ease-out, color 120ms ease-out;
+    }
+    .pick-opt:hover { border-color: var(--accent); color: var(--fg-1); }
+    .pick-opt.active {
+      background: var(--accent-soft);
+      border-color: var(--accent);
+      color: var(--fg-1);
+      font-weight: 600;
+    }
+    .toggle-list { display: flex; flex-direction: column; gap: 6px; }
+    .toggle-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 5px 8px;
+      border-radius: 8px;
+      background: var(--bg-1);
+      border: 1px solid var(--bd-2);
+      font-size: 12px;
+      cursor: pointer;
+      user-select: none;
+    }
+    .toggle-row input { accent-color: var(--accent); cursor: pointer; }
+
+    /* Cards & Charts */
     .card-head {
       display: flex;
       flex-wrap: wrap;
@@ -281,35 +567,36 @@
       margin: 0;
       font-size: 14px;
       font-weight: 600;
+      letter-spacing: -0.01em;
     }
     .card-head p {
       margin: 2px 0 0;
       font-size: 12px;
-      color: var(--fg-2);
+      color: var(--fg-3);
     }
     .legend {
       display: flex;
       flex-wrap: wrap;
-      gap: 14px;
+      gap: 12px;
       font-size: 12px;
       color: var(--fg-2);
-      margin-bottom: 10px;
+      margin-bottom: 8px;
     }
-    .legend-item { display: inline-flex; align-items: center; gap: 6px; }
-    .swatch { width: 11px; height: 11px; border-radius: 3px; display: inline-block; }
+    .legend-item { display: inline-flex; align-items: center; gap: 5px; }
+    .swatch { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
     .scroll-x { width: 100%; overflow-x: auto; }
-    .bar-hover { transition: filter 120ms ease, opacity 120ms ease; cursor: pointer; }
-    .bar-hover:hover { filter: brightness(1.12); }
+    .bar-hover { transition: opacity 110ms ease; cursor: pointer; }
+    .bar-hover:hover { opacity: 0.85; }
     .donut-wrap {
       display: flex;
       justify-content: center;
       align-items: center;
-      padding: 6px 0;
+      padding: 4px 0;
     }
     .comp-stats {
       display: flex;
       flex-direction: column;
-      gap: 9px;
+      gap: 8px;
       font-size: 12px;
       border-top: 1px solid var(--bd-2);
       padding-top: 10px;
@@ -317,7 +604,7 @@
     .stat-row { display: flex; justify-content: space-between; gap: 8px; }
     .split-bar {
       width: 100%;
-      height: 9px;
+      height: 8px;
       border-radius: 999px;
       overflow: hidden;
       display: flex;
@@ -325,16 +612,16 @@
       border: 1px solid var(--bd-2);
       margin: 4px 0;
     }
-    .model-list { display: flex; flex-direction: column; gap: 6px; }
+    .model-list { display: flex; flex-direction: column; gap: 5px; }
     .model-row {
-      padding: 9px 10px;
+      padding: 8px 10px;
       border-radius: 8px;
       border: 1px solid transparent;
       cursor: pointer;
-      transition: background 120ms ease, border-color 120ms ease;
+      transition: background 110ms ease, border-color 110ms ease;
     }
     .model-row:hover { background: var(--bg-1); border-color: var(--bd-1); }
-    .model-row.selected { background: var(--bg-1); border-color: var(--accent); }
+    .model-row.selected { background: var(--accent-soft); border-color: var(--accent); }
     .model-row.dimmed { opacity: 0.45; }
     .model-row-top {
       display: flex;
@@ -343,7 +630,7 @@
       justify-content: space-between;
       gap: 8px;
       font-size: 12px;
-      margin-bottom: 6px;
+      margin-bottom: 5px;
     }
     .model-name {
       display: inline-flex;
@@ -355,13 +642,13 @@
     .model-nums {
       display: inline-flex;
       align-items: center;
-      gap: 12px;
+      gap: 10px;
       color: var(--fg-2);
       flex-shrink: 0;
     }
     .model-bar {
       width: 100%;
-      height: 9px;
+      height: 8px;
       border-radius: 999px;
       background: var(--bg-1);
       border: 1px solid var(--bd-2);
@@ -371,40 +658,45 @@
     .badge {
       display: inline-block;
       font-size: 12px;
-      padding: 1px 6px;
-      border-radius: 5px;
+      padding: 1px 7px;
+      border-radius: 999px;
       border: 1px solid var(--bd-1);
+      background: var(--bg-2);
       color: var(--fg-2);
       flex-shrink: 0;
     }
     .badge-warn { border-color: var(--warning); color: var(--warning); }
     .badge-ok { border-color: var(--success); color: var(--success); }
+    .badge-accent { border-color: var(--accent); color: var(--accent); }
+
+    /* Tables */
     .table-wrap { width: 100%; overflow-x: auto; }
     table {
       width: 100%;
       border-collapse: collapse;
       font-size: 12px;
-      min-width: 620px;
+      min-width: 580px;
     }
+    table.compact-table { min-width: 340px; }
     th {
       text-align: left;
       font-weight: 500;
-      color: var(--fg-2);
-      padding: 8px 8px 8px 0;
+      color: var(--fg-3);
+      padding: 7px 8px 7px 0;
       border-bottom: 1px solid var(--bd-1);
       white-space: nowrap;
     }
     th.num, td.num { text-align: right; }
     td {
-      padding: 9px 8px 9px 0;
+      padding: 8px 8px 8px 0;
       border-bottom: 1px solid var(--bd-2);
       vertical-align: middle;
     }
-    tbody tr { cursor: pointer; transition: background 100ms ease; }
+    tbody tr { cursor: pointer; transition: background 90ms ease; }
     tbody tr:hover { background: var(--bg-1); }
     .conv-title {
       font-weight: 500;
-      max-width: 340px;
+      max-width: 320px;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
@@ -413,22 +705,37 @@
       font-size: 12px;
       color: var(--fg-3);
       margin-top: 2px;
-      max-width: 340px;
+      max-width: 320px;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
     }
+    .simple-chat-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 9px 10px;
+      border-radius: 9px;
+      border: 1px solid var(--bd-2);
+      background: var(--bg-1);
+      cursor: pointer;
+      transition: border-color 110ms ease;
+    }
+    .simple-chat-row:hover { border-color: var(--accent); }
+
+    /* Tooltip & Modal */
     .tooltip {
       position: fixed;
       z-index: 60;
       pointer-events: none;
       background: var(--bg-2);
       border: 1px solid var(--bd-1);
-      border-radius: 9px;
+      border-radius: 10px;
       padding: 9px 11px;
       font-size: 12px;
       color: var(--fg-1);
-      box-shadow: 0 10px 25px rgba(0, 0, 0, 0.22);
+      box-shadow: 0 12px 28px rgba(0, 0, 0, 0.34);
       max-width: 280px;
     }
     .tooltip-grid {
@@ -442,7 +749,7 @@
       position: fixed;
       inset: 0;
       z-index: 70;
-      background: rgba(0, 0, 0, 0.48);
+      background: rgba(5, 8, 13, 0.62);
       display: flex;
       align-items: center;
       justify-content: center;
@@ -451,7 +758,7 @@
     .modal {
       background: var(--bg-2);
       border: 1px solid var(--bd-1);
-      border-radius: 12px;
+      border-radius: 14px;
       max-width: 520px;
       width: 100%;
       max-height: 85vh;
@@ -460,7 +767,7 @@
       display: flex;
       flex-direction: column;
       gap: 14px;
-      box-shadow: 0 20px 40px rgba(0, 0, 0, 0.3);
+      box-shadow: inset 0 1px 0 var(--card-specular), 0 22px 46px rgba(0, 0, 0, 0.42);
     }
     .modal-grid {
       display: grid;
@@ -470,14 +777,14 @@
     .modal-box {
       background: var(--bg-1);
       border: 1px solid var(--bd-2);
-      border-radius: 8px;
+      border-radius: 9px;
       padding: 9px 10px;
     }
     .hidden { display: none !important; }
     .empty-state {
-      padding: 40px 16px;
+      padding: 34px 16px;
       text-align: center;
-      color: var(--fg-2);
+      color: var(--fg-3);
       font-size: 13px;
     }
     .footer {
@@ -486,29 +793,61 @@
       display: flex;
       flex-direction: column;
       gap: 4px;
-      padding-bottom: 12px;
+      padding-top: 8px;
+      border-top: 1px solid var(--bd-2);
     }
-    @media (max-width: 640px) {
+    @media (max-width: 680px) {
       .hide-sm { display: none !important; }
       .wrap { padding: 12px 10px 24px; }
+      .subtitle { max-width: 260px; }
     }
   </style>
 </head>
 <body>
   <div class="wrap">
+    <!-- SHARED STELLAR GLASS HEADER -->
     <header class="header">
-      <div>
-        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-          <h1>Token Usage Dashboard</h1>
-          <span id="versionBadge" class="badge mono">v1.2.2</span>
+      <div class="brand">
+        <div class="logo-tile" aria-hidden="true">
+          <!-- Prism Hex-Token Mark -->
+          <svg width="24" height="24" viewBox="0 0 64 64" fill="none">
+            <circle cx="32" cy="32" r="25" stroke="var(--fg-3)" stroke-opacity="0.55" stroke-width="2.6" stroke-dasharray="6 5" />
+            <polygon points="32,12 49,22 32,32" fill="var(--c4)" />
+            <polygon points="32,12 15,22 32,32" fill="var(--c1)" />
+            <polygon points="15,22 32,32 49,22 49,42 32,52 15,42" fill="var(--c3)" fill-opacity="0.9" />
+            <polygon points="32,12 49,22 49,42 32,52 15,42 15,22" stroke="var(--fg-1)" stroke-width="3" stroke-linejoin="round" />
+            <path d="M32 32V52M32 32L15 22M32 32L49 22" stroke="var(--fg-1)" stroke-width="2.4" stroke-linecap="round" />
+            <circle cx="32" cy="7" r="3" fill="var(--fg-1)" />
+          </svg>
         </div>
-        <p id="subtitle" class="subtitle">Connecting to local Token Usage server...</p>
+        <div style="min-width:0;">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <h1>Token Usage Dashboard</h1>
+            <span id="versionBadge" class="badge mono">v1.3.0</span>
+          </div>
+          <p id="subtitle" class="subtitle">Connecting to local Token Usage server...</p>
+        </div>
       </div>
+
+      <!-- 3-FACE MODE SWITCHER -->
+      <div id="modeSwitcher" class="mode-switcher" role="tablist" aria-label="Dashboard theme">
+        <button class="mode-tab" role="tab" data-face="simple" aria-selected="false">Simple</button>
+        <button class="mode-tab" role="tab" data-face="customizable" aria-selected="false">Customizable</button>
+        <button class="mode-tab active" role="tab" data-face="detailed" aria-selected="true">Full Detailed</button>
+      </div>
+
       <div class="actions">
-        <button id="refreshBtn" class="btn btn-primary">Refresh Live</button>
+        <button id="customizeToggleBtn" class="btn hidden" title="Show or hide Customize Charts panel">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2.5 4h11M2.5 8h11M2.5 12h11"/><circle cx="5.5" cy="4" r="1.5" fill="var(--bg-2)"/><circle cx="10.5" cy="8" r="1.5" fill="var(--bg-2)"/><circle cx="6.5" cy="12" r="1.5" fill="var(--bg-2)"/></svg>
+          <span>Customize Charts</span>
+        </button>
+        <button id="refreshBtn" class="btn">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.7M13.5 2.5v2.8h-2.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span>Refresh Live</span>
+        </button>
         <button id="checkUpdateBtn" class="btn" title="Opt-in check against GitHub Releases">Check Updates</button>
         <button id="resetBtn" class="btn hidden">Reset Filters</button>
-        <button id="exportCsvBtn" class="btn">Export CSV</button>
+        <button id="exportCsvBtn" class="btn btn-primary">Export CSV</button>
       </div>
     </header>
 
@@ -516,14 +855,30 @@
 
     <div id="loadingBox" class="card empty-state">Scanning local Antigravity conversation databases and transcripts...</div>
 
-    <div id="mainContent" class="hidden" style="display:flex;flex-direction:column;gap:16px;">
-      <!-- Filters -->
-      <section class="card filters">
-        <div id="rangePills" class="pill-row"></div>
-        <div class="filter-sub">
-          <div class="control-group">
+    <div id="mainContent" class="hidden" style="display:flex;flex-direction:column;gap:14px;">
+      <!-- ADAPTIVE GLOBAL FILTER BAR -->
+      <section id="filterBar" class="card filters">
+        <div class="filter-top">
+          <div id="rangePills" class="pill-row"></div>
+          <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;">
+            <label class="check-pill">
+              <input id="legacyToggle" type="checkbox" checked />
+              <span id="legacyToggleLabel">Include Legacy .pb Est.</span>
+            </label>
+            <span id="activePeriodChip" class="chip hidden">
+              <span id="activePeriodLabel"></span>
+              <button id="clearPeriodBtn" title="Clear period">&times;</button>
+            </span>
+            <span id="activeConvChip" class="chip hidden">
+              <span id="activeConvLabel" style="max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"></span>
+              <button id="clearConvBtn" title="Clear conversation filter">&times;</button>
+            </span>
+          </div>
+        </div>
+        <div id="filterSubRow" class="filter-sub">
+          <div id="sessionGroup" class="control-group">
             <span class="label-muted">Sessions:</span>
-            <div id="sessionPills" style="display:inline-flex;gap:4px;"></div>
+            <div id="sessionPills" class="seg"></div>
           </div>
           <div class="control-group">
             <label for="projectSelect" class="label-muted">Project:</label>
@@ -533,122 +888,210 @@
             <label for="modelSelect" class="label-muted">Model:</label>
             <select id="modelSelect" style="max-width:210px;"><option value="all">All Models</option></select>
           </div>
-          <label class="check-pill">
-            <input id="legacyToggle" type="checkbox" checked />
-            <span id="legacyToggleLabel">Include Legacy .pb Est.</span>
-          </label>
-          <span id="activePeriodChip" class="chip hidden">
-            <span id="activePeriodLabel"></span>
-            <button id="clearPeriodBtn" title="Clear period">&times;</button>
-          </span>
-          <span id="activeConvChip" class="chip hidden">
-            <span id="activeConvLabel" style="max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"></span>
-            <button id="clearConvBtn" title="Clear conversation filter">&times;</button>
-          </span>
         </div>
       </section>
 
-      <!-- KPIs -->
-      <section id="kpiGrid" class="kpi-grid"></section>
-
-      <!-- Charts -->
-      <section class="charts-grid">
-        <div class="card" style="display:flex;flex-direction:column;">
+      <!-- FACE 1: SIMPLE -->
+      <div id="viewSimple" class="hidden" style="display:flex;flex-direction:column;gap:14px;">
+        <section id="simpleKpiGrid" class="kpi-grid-simple"></section>
+        <section class="card">
           <div class="card-head">
             <div>
-              <h2 id="timelineHeading">Monthly Usage Timeline</h2>
-              <p>Click any bar to filter conversations to that period</p>
+              <h2 id="simpleTimelineHeading">Usage Timeline</h2>
+              <p>Click any period to focus your overview</p>
             </div>
-            <div style="display:flex;flex-wrap:wrap;gap:6px;">
-              <div id="granularityPills" style="display:inline-flex;gap:4px;"></div>
-              <div id="chartModePills" style="display:inline-flex;gap:4px;"></div>
-            </div>
+            <div id="simpleGranSeg" class="seg"></div>
           </div>
-          <div id="timelineLegend" class="legend"></div>
-          <div id="timelineContainer" class="scroll-x" style="min-height:255px;"></div>
-        </div>
+          <div id="simpleTimelineLegend" class="legend"></div>
+          <div id="simpleTimelineContainer" class="scroll-x" style="min-height:225px;"></div>
+        </section>
+        <section class="two-col">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>Top Projects</h2>
+                <p>Click a project to filter</p>
+              </div>
+              <span id="simpleProjCount" class="label-muted tnum"></span>
+            </div>
+            <div id="simpleTopProjects" class="model-list"></div>
+          </div>
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>Recent High-Usage Chats</h2>
+                <p>Click a chat for details or Focus</p>
+              </div>
+              <span id="simpleChatCount" class="label-muted tnum"></span>
+            </div>
+            <div id="simpleTopChats" style="display:flex;flex-direction:column;gap:7px;"></div>
+          </div>
+        </section>
+      </div>
 
-        <div class="card" style="display:flex;flex-direction:column;justify-content:space-between;gap:12px;">
-          <div class="card-head" style="margin-bottom:0;">
+      <!-- FACE 2: CUSTOMIZABLE -->
+      <div id="viewCustom" class="hidden">
+        <div id="customShell" class="custom-shell drawer-open">
+          <div id="customGrid" class="custom-grid"></div>
+          <aside id="customDrawer" class="card drawer" aria-label="Customize Charts">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+              <div>
+                <h2 style="margin:0;font-size:14px;font-weight:600;">Customize Charts</h2>
+                <p style="margin:2px 0 0;font-size:12px;color:var(--fg-3);">Pick chart styles &amp; visible widgets</p>
+              </div>
+              <button id="closeDrawerBtn" class="btn" style="padding:3px 7px;" title="Collapse panel">&times;</button>
+            </div>
+
+            <div class="drawer-section">
+              <div class="drawer-label"><span>Timeline Chart</span></div>
+              <div id="pickTimelineType" class="picker-grid">
+                <button class="pick-opt" data-val="stacked">Stacked Bar</button>
+                <button class="pick-opt" data-val="area">Smooth Area</button>
+                <button class="pick-opt" data-val="line">Multi-Line</button>
+                <button class="pick-opt" data-val="heatmap">Heatmap</button>
+              </div>
+            </div>
+
+            <div class="drawer-section">
+              <div class="drawer-label"><span>Composition View</span></div>
+              <div id="pickCompType" class="picker-grid">
+                <button class="pick-opt" data-val="orbital">Orbital Dial</button>
+                <button class="pick-opt" data-val="donut">Donut Ring</button>
+                <button class="pick-opt" data-val="treemap">Treemap</button>
+                <button class="pick-opt" data-val="strip">Stacked Strip</button>
+              </div>
+            </div>
+
+            <div class="drawer-section">
+              <div class="drawer-label"><span>Project &amp; Model Style</span></div>
+              <div id="pickBreakdownType" class="picker-grid">
+                <button class="pick-opt" data-val="bars">Ranked Bars</button>
+                <button class="pick-opt" data-val="table">Table View</button>
+              </div>
+            </div>
+
+            <div class="drawer-section">
+              <div class="drawer-label"><span>Visible Widgets</span></div>
+              <div id="widgetToggles" class="toggle-list"></div>
+            </div>
+
+            <div class="drawer-section">
+              <div class="drawer-label"><span>Layout Density</span></div>
+              <div id="pickDensity" class="picker-grid">
+                <button class="pick-opt" data-val="balanced">Balanced 2-Col</button>
+                <button class="pick-opt" data-val="compact">Compact Grid</button>
+              </div>
+            </div>
+
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding-top:6px;border-top:1px solid var(--bd-2);">
+              <button id="resetCustomBtn" class="btn">Reset Defaults</button>
+              <span id="savedNotice" class="badge badge-ok hidden">Saved</span>
+            </div>
+          </aside>
+        </div>
+      </div>
+
+      <!-- FACE 3: FULL DETAILED -->
+      <div id="viewDetailed" style="display:flex;flex-direction:column;gap:14px;">
+        <section id="kpiGrid" class="kpi-grid"></section>
+
+        <section class="charts-grid">
+          <div class="card" style="display:flex;flex-direction:column;">
+            <div class="card-head">
+              <div>
+                <h2 id="timelineHeading">Monthly Usage Timeline</h2>
+                <p>Click any bar to filter conversations to that period</p>
+              </div>
+              <div style="display:flex;flex-wrap:wrap;gap:6px;">
+                <div id="granularityPills" class="seg"></div>
+                <div id="chartModePills" class="seg"></div>
+              </div>
+            </div>
+            <div id="timelineLegend" class="legend"></div>
+            <div id="timelineContainer" class="scroll-x" style="min-height:245px;"></div>
+          </div>
+
+          <div class="card" style="display:flex;flex-direction:column;justify-content:space-between;gap:10px;">
+            <div class="card-head" style="margin-bottom:0;">
+              <div>
+                <h2>Token Composition</h2>
+                <p>Orbital cache efficiency &amp; split</p>
+              </div>
+            </div>
+            <div id="donutContainer" class="donut-wrap"></div>
+            <div id="compositionStats" class="comp-stats"></div>
+          </div>
+        </section>
+
+        <section class="two-col">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>Usage by Project</h2>
+                <p>Ranked by total tokens — click to filter</p>
+              </div>
+              <div style="display:flex;align-items:center;gap:8px;">
+                <span id="projectCountBadge" class="label-muted tnum"></span>
+                <button id="toggleAllProjectsBtn" class="btn hidden" style="padding:3px 9px;">Show All</button>
+              </div>
+            </div>
+            <div id="projectBreakdown" class="model-list"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>Usage by Model</h2>
+                <p>Click any model row to filter</p>
+              </div>
+              <span id="modelCountBadge" class="label-muted tnum"></span>
+            </div>
+            <div id="modelBreakdown" class="model-list"></div>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="card-head">
             <div>
-              <h2>Token Composition</h2>
-              <p>Caching, thinking & session split</p>
+              <h2>Conversations Explorer</h2>
+              <p id="convCountSubtitle"></p>
+            </div>
+            <div style="display:flex;flex-wrap:wrap;gap:8px;">
+              <input id="searchInput" type="search" placeholder="Search title, project, or ID..." style="width:220px;" />
+              <select id="sortSelect">
+                <option value="total">Sort: Total Tokens</option>
+                <option value="uncached">Sort: Uncached Input</option>
+                <option value="cache">Sort: Cache Read</option>
+                <option value="output">Sort: Output</option>
+                <option value="steps">Sort: Model Calls</option>
+                <option value="recent">Sort: Most Recent</option>
+                <option value="oldest">Sort: Oldest First</option>
+              </select>
             </div>
           </div>
-          <div id="donutContainer" class="donut-wrap"></div>
-          <div id="compositionStats" class="comp-stats"></div>
-        </div>
-      </section>
-
-      <!-- Projects -->
-      <section class="card">
-        <div class="card-head">
-          <div>
-            <h2>Usage by Project</h2>
-            <p>Ranked by total tokens — click any project to filter the dashboard</p>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Conversation</th>
+                  <th>Project</th>
+                  <th>Last Active</th>
+                  <th class="num">Calls</th>
+                  <th class="num">Uncached In</th>
+                  <th class="num">Cache Read</th>
+                  <th class="num">Output</th>
+                  <th class="num">Total</th>
+                  <th class="num">Focus</th>
+                </tr>
+              </thead>
+              <tbody id="convTableBody"></tbody>
+            </table>
           </div>
-          <div style="display:flex;align-items:center;gap:8px;">
-            <span id="projectCountBadge" class="label-muted tnum"></span>
-            <button id="toggleAllProjectsBtn" class="btn hidden" style="padding:3px 9px;">Show All</button>
+          <div id="loadMoreWrap" class="hidden" style="text-align:center;margin-top:12px;">
+            <button id="loadMoreBtn" class="btn">Show All Matching Sessions</button>
           </div>
-        </div>
-        <div id="projectBreakdown" class="model-list"></div>
-      </section>
-
-      <!-- Models -->
-      <section class="card">
-        <div class="card-head">
-          <div>
-            <h2>Usage by Model</h2>
-            <p>Click any model row to filter the dashboard</p>
-          </div>
-          <span id="modelCountBadge" class="label-muted tnum"></span>
-        </div>
-        <div id="modelBreakdown" class="model-list"></div>
-      </section>
-
-      <!-- Conversations -->
-      <section class="card">
-        <div class="card-head">
-          <div>
-            <h2>Conversations Explorer</h2>
-            <p id="convCountSubtitle"></p>
-          </div>
-          <div style="display:flex;flex-wrap:wrap;gap:8px;">
-            <input id="searchInput" type="search" placeholder="Search title, project, or ID..." style="width:220px;" />
-            <select id="sortSelect">
-              <option value="total">Sort: Total Tokens</option>
-              <option value="uncached">Sort: Uncached Input</option>
-              <option value="cache">Sort: Cache Read</option>
-              <option value="output">Sort: Output</option>
-              <option value="steps">Sort: Model Calls</option>
-              <option value="recent">Sort: Most Recent</option>
-              <option value="oldest">Sort: Oldest First</option>
-            </select>
-          </div>
-        </div>
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Conversation</th>
-                <th>Project</th>
-                <th>Last Active</th>
-                <th class="num">Calls</th>
-                <th class="num">Uncached In</th>
-                <th class="num">Cache Read</th>
-                <th class="num">Output</th>
-                <th class="num">Total</th>
-                <th class="num">Focus</th>
-              </tr>
-            </thead>
-            <tbody id="convTableBody"></tbody>
-          </table>
-        </div>
-        <div id="loadMoreWrap" class="hidden" style="text-align:center;margin-top:12px;">
-          <button id="loadMoreBtn" class="btn">Show All Matching Sessions</button>
-        </div>
-      </section>
+        </section>
+      </div>
 
       <footer id="footerNote" class="footer"></footer>
     </div>

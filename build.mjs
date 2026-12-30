@@ -22,7 +22,12 @@ const uiRes = await esbuild.build({
 });
 
 const uiJs = uiRes.outputFiles[0].text.replace(/<\/script/gi, '<\\/script');
-const template = fs.readFileSync(path.join(__dirname, 'src', 'template.html'), 'utf8');
+let template = fs.readFileSync(path.join(__dirname, 'src', 'template.html'), 'utf8');
+const styleMatch = template.match(/<style>([\s\S]*?)<\/style>/);
+if (styleMatch) {
+  const cssRes = await esbuild.transform(styleMatch[1], { loader: 'css', minify: true });
+  template = template.replace(styleMatch[0], () => `<style>${cssRes.code.trim()}</style>`);
+}
 const html = template.replace('/*__APP_BUNDLE__*/', () => uiJs);
 
 // Verify the embedded script parses cleanly
