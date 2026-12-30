@@ -1,13 +1,19 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
 import { scanTokenUsage, summarizeUsage } from './scanner.mjs';
 
+const execFileAsync = promisify(execFile);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const APP_VERSION = '1.1.0';
+const PLUGIN_ROOT = fs.existsSync(path.join(__dirname, 'plugin.json'))
+  ? __dirname
+  : path.resolve(__dirname, '..');
+const APP_VERSION = '1.2.0';
 const REPO_SLUG = 'tawfeekkamel/antigravity-token-usage';
 const APP_URI = 'ui://token-usage/dashboard.html';
 const APP_HTML_PATH =
@@ -231,6 +237,151 @@ server.registerTool(
       };
     } finally {
       clearTimeout(timer);
+    }
+  }
+);
+
+const ALLOWED_UPDATE_FILES = [
+  'plugin.json',
+  'mcp_config.json',
+  'package.json',
+  'README.md',
+  'LICENSE',
+  'build.mjs',
+  'scanner.mjs',
+  'server.mjs',
+  'assets/logo.svg',
+  'skills/token-usage/SKILL.md',
+  'src/app.js',
+  'src/template.html',
+  'dist/app.html',
+  'dist/server.mjs',
+];
+
+async function updateViaGit(pluginDir) {
+  const { stdout } = await execFileAsync('git', ['pull', '--ff-only', 'origin', 'main'], {
+    cwd: pluginDir,
+    timeout: 25000,
+  });
+  return { method: 'git', output: String(stdout || '').trim() };
+}
+
+async function updateViaGitHubRelease(pluginDir, tag) {
+  const ref = tag || 'main';
+  // Download all files into memory first so a failed network call never leaves a half-written plugin
+  const downloaded = [];
+  for (const relPath of ALLOWED_UPDATE_FILES) {
+    const dest = path.resolve(pluginDir, relPath);
+    if (!dest.startsWith(path.resolve(pluginDir) + path.sep)) {
+      throw new Error(`Unsafe target path: ${relPath}`);
+    }
+    const url = `https://raw.githubusercontent.com/${REPO_SLUG}/${encodeURIComponent(ref)}/${relPath}`;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 12000);
+    try {
+      const res = await fetch(url, {
+        headers: { 'User-Agent': `antigravity-token-usage/${APP_VERSION}` },
+        signal: controller.signal,
+      });
+      if (res.status === 404 && !relPath.startsWith('dist/') && relPath !== 'plugin.json') {
+        continue;
+      }
+      if (!res.ok) {
+        throw new Error(`Failed downloading ${relPath} (HTTP ${res.status})`);
+      }
+      const buf = Buffer.from(await res.arrayBuffer());
+      if ((relPath === 'dist/app.html' || relPath === 'dist/server.mjs') && buf.length < 1024) {
+        throw new Error(`Downloaded ${relPath} looks unexpectedly small (${buf.length} bytes)`);
+      }
+      downloaded.push({ relPath, dest, buf });
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  for (const item of downloaded) {
+    fs.mkdirSync(path.dirname(item.dest), { recursive: true });
+    const tmp = `${item.dest}.update-tmp`;
+    fs.writeFileSync(tmp, item.buf);
+    fs.renameSync(tmp, item.dest);
+  }
+  return { method: 'github-raw', filesUpdated: downloaded.length, ref };
+}
+
+// 3c. App-only one-click updater (only runs when user explicitly clicks "Update Now")
+server.registerTool(
+  'install_update',
+  {
+    title: 'Install Plugin Update',
+    description:
+      'Downloads and installs the latest release of the Token Usage plugin into its own plugin directory.',
+    inputSchema: {
+      tag: z
+        .string()
+        .regex(/^[A-Za-z0-9._-]+$/)
+        .optional()
+        .describe('Optional git tag to update to (defaults to latest release or main)'),
+    },
+    _meta: {
+      ui: {
+        visibility: ['app'],
+      },
+    },
+  },
+  async (args = {}) => {
+    try {
+      let targetTag = args.tag || '';
+      if (!targetTag) {
+        const res = await fetch(`https://api.github.com/repos/${REPO_SLUG}/releases/latest`, {
+          headers: {
+            Accept: 'application/vnd.github+json',
+            'User-Agent': `antigravity-token-usage/${APP_VERSION}`,
+          },
+        });
+        if (res.ok) {
+          const rel = await res.json();
+          if (rel?.tag_name) targetTag = String(rel.tag_name);
+        }
+      }
+
+      const hasGit = fs.existsSync(path.join(PLUGIN_ROOT, '.git'));
+      let result;
+      if (hasGit) {
+        try {
+          result = await updateViaGit(PLUGIN_ROOT);
+        } catch {
+          // Fall back to direct GitHub download if git isn't installed or pull fails
+          result = await updateViaGitHubRelease(PLUGIN_ROOT, targetTag || 'main');
+        }
+      } else {
+        result = await updateViaGitHubRelease(PLUGIN_ROOT, targetTag || 'main');
+      }
+
+      let installedVersion = targetTag.replace(/^v/i, '') || APP_VERSION;
+      try {
+        const pj = JSON.parse(fs.readFileSync(path.join(PLUGIN_ROOT, 'plugin.json'), 'utf8'));
+        if (pj?.version) installedVersion = String(pj.version);
+      } catch {}
+
+      return {
+        content: [{ type: 'text', text: `Updated Token Usage plugin to v${installedVersion} (${result.method}).` }],
+        structuredContent: {
+          ok: true,
+          previousVersion: APP_VERSION,
+          installedVersion,
+          method: result.method,
+          filesUpdated: result.filesUpdated || null,
+          pluginRoot: PLUGIN_ROOT,
+        },
+      };
+    } catch (err) {
+      return {
+        content: [{ type: 'text', text: `Update failed: ${err?.message || err}` }],
+        structuredContent: {
+          ok: false,
+          error: err?.message || String(err),
+        },
+      };
     }
   }
 );

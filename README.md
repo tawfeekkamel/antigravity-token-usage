@@ -2,9 +2,9 @@
 
 A **100% local, read-only** MCP App plugin for [Google Antigravity](https://antigravity.google) that scans your local chat history and renders a live interactive **Token Usage Dashboard** directly inside Antigravity's left sidebar and side pane.
 
-- **Offline by default** — zero background network requests, never uploads data, never touches credentials or auth tokens. (Includes an optional, manual **Check Updates** button that only contacts GitHub Releases if you click it.)
+- **Offline by default** — zero background network requests, never uploads data, never touches credentials or auth tokens. (Includes an optional, manual **Check Updates → Update Now** flow that only contacts GitHub if you click it.)
 - **Zero `npm install` needed** — ships with pre-bundled `dist/server.mjs` and `dist/app.html` (only requires Node.js `>= 22.5` for built-in `node:sqlite`).
-- **Strictly read-only** — opens local SQLite databases with `{ readOnly: true }` and never decrypts or modifies any Antigravity files.
+- **Strictly read-only on your chats** — opens local SQLite databases with `{ readOnly: true }` and never decrypts or modifies any Antigravity chat files. (Only writes to its own plugin directory when you explicitly click **Update Now**.)
 
 ---
 
@@ -12,7 +12,7 @@ A **100% local, read-only** MCP App plugin for [Google Antigravity](https://anti
 
 - **Left Sidebar & Side Pane App:** Adds a **Token Usage** entry to Antigravity's left sidebar (`global`) and side pane **`+`** menu (`aux_pane`).
 - **Live Refresh:** Click **Refresh Live** inside the dashboard at any time to re-scan your latest conversations on demand.
-- **Opt-In Update Checker:** Click **Check Updates** in the dashboard header to check GitHub Releases for a newer version and copy the one-line update command (zero background polling).
+- **One-Click In-App Updates:** Click **Check Updates** in the dashboard header—if a newer GitHub Release exists, click **Update Now** to download and install it automatically (uses `git pull --ff-only` for git installs, or atomic direct GitHub download for non-git installs; zero background polling).
 - **Exact Deduplicated Metrics:** Reads per-call `input_tokens`, `cache_read_tokens`, `output_tokens`, and **thinking vs. visible output** tokens from `conversations/*.db`, automatically deduplicating forked sessions by API response ID so usage is never double-counted.
 - **Automatic `transcript.jsonl` Fallback:** If a session has no `.db` file (or if Antigravity changes its internal `.db` schema in a future release), the scanner automatically falls back to plain-text `brain/<id>/.system_generated/logs/transcript.jsonl`.
 - **Legacy Encrypted `.pb` Chat Estimates (Optional Toggle):** Pre-June-2026 `.pb` files are encrypted and never decrypted; the plugin reads only their public titles, dates, and step counts from `conversation_summaries.db` to offer an optional, clearly badged (`Est.`) calibrated estimate that can be toggled on or off anytime.
@@ -54,22 +54,9 @@ Antigravity automatically discovers plugins in `~/.gemini/config/plugins/`. If t
 
 ## Updating to a New Version
 
-Click **Check Updates** inside the dashboard header (or watch Releases on GitHub) to see when a new version is out, then pull the latest bundle:
-
-### macOS / Linux
-
-```bash
-git -C ~/.gemini/config/plugins/token-usage pull
-```
-
-### Windows (PowerShell)
-
-```powershell
-git -C "$env:USERPROFILE\.gemini\config\plugins\token-usage" pull
-```
-
-- **UI updates (`dist/app.html`)** apply immediately the next time you close and reopen the **Token Usage** tab.
-- **Server updates (`dist/server.mjs`)** apply after restarting `token-usage_token-usage` in **MCP Servers** settings (or restarting Antigravity).
+1. Open **Token Usage** in Antigravity and click **Check Updates** in the top-right header.
+2. When a newer release is found, click **Update Now**—the plugin updates itself automatically (via `git pull --ff-only` if installed with git, or direct atomic file download from the GitHub release if not).
+3. Close and reopen the **Token Usage** tab (or restart `token-usage_token-usage` in **MCP Servers** settings) to load the new version.
 
 ---
 
@@ -91,6 +78,7 @@ git -C "$env:USERPROFILE\.gemini\config\plugins\token-usage" pull
 | `open_token_dashboard` | Model + App (`global` & `aux_pane`) | Scans local logs and opens/updates the interactive dashboard UI. |
 | `refresh_token_usage` | App-only | Called by the dashboard's **Refresh Live** button to re-scan disk. |
 | `check_for_updates` | App-only | Opt-in check against GitHub Releases when you click **Check Updates**. |
+| `install_update` | App-only | Downloads and installs the latest release into the plugin folder when you click **Update Now**. |
 | `get_token_usage_summary` | Model | Returns concise token usage totals & top models directly in chat. |
 
 ---
