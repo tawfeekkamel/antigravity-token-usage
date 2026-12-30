@@ -445,8 +445,8 @@ function applyData(payload) {
     autoReloadNotifiedVersion = payload.diskVersion;
     triggerAutoReloadFn({
       targetVersion: payload.diskVersion,
-      currentVersion: payload.version || '1.3.0',
-      titleHtml: `<strong style="color:var(--accent);">Update v${esc(payload.diskVersion)} is already installed on disk</strong> <span class="label-muted">(running v${esc(payload.version || '1.3.0')})</span>`,
+      currentVersion: payload.version || '1.3.1',
+      titleHtml: `<strong style="color:var(--accent);">Update v${esc(payload.diskVersion)} is already installed on disk</strong> <span class="label-muted">(running v${esc(payload.version || '1.3.1')})</span>`,
       releaseUrl: `${payload.repoUrl || 'https://github.com/tawfeekkamel/antigravity-token-usage'}/releases`,
     });
   }
@@ -2317,7 +2317,7 @@ function initStaticControls(app) {
         const pendingVer = info.pendingVersion || info.diskVersion || info.latestVersion || 'latest';
         triggerAutoReloadFn({
           targetVersion: pendingVer,
-          currentVersion: info.currentVersion || '1.3.0',
+          currentVersion: info.currentVersion || '1.3.1',
           titleHtml: `<strong style="color:var(--accent);">Update v${esc(pendingVer)} is already installed</strong> <span class="label-muted">(running v${esc(info.currentVersion)})</span>`,
           releaseUrl: relUrl,
         });
@@ -2352,7 +2352,7 @@ function initStaticControls(app) {
             document.getElementById('versionBadge').textContent = `v${ver}`;
             triggerAutoReloadFn({
               targetVersion: ver,
-              currentVersion: info.currentVersion || '1.3.0',
+              currentVersion: info.currentVersion || '1.3.1',
               titleHtml: `<strong style="color:var(--success);">Updated to v${esc(ver)}!</strong> <span class="label-muted">(via ${esc(up.method || 'auto')})</span>`,
               releaseUrl: relUrl,
             });
@@ -2367,7 +2367,7 @@ function initStaticControls(app) {
       } else {
         banner.style.borderColor = 'var(--success)';
         banner.innerHTML = `
-          <div><strong style="color:var(--success);">Up to date</strong> <span class="label-muted">(v${esc(info.currentVersion || '1.3.0')} is the latest release)</span></div>
+          <div><strong style="color:var(--success);">Up to date</strong> <span class="label-muted">(v${esc(info.currentVersion || '1.3.1')} is the latest release)</span></div>
           <div style="display:flex;gap:6px;align-items:center;">
             <button id="openRelBtn" class="btn">Releases</button>
             <button id="closeBannerBtn" class="btn">&times;</button>
@@ -2422,13 +2422,20 @@ function initStaticControls(app) {
   });
 }
 
+function setLoadingState(message, isError = false) {
+  const statusEl = document.getElementById('loadingStatus');
+  if (statusEl) statusEl.textContent = message;
+  const card = document.getElementById('loadingCard');
+  if (card) card.classList.toggle('is-error', Boolean(isError));
+}
+
 // Connect via MCP Apps SDK
-const app = new App({ name: 'Token Usage', version: '1.3.0' }, {});
+const app = new App({ name: 'Token Usage', version: '1.3.1' }, {});
 initStaticControls(app);
 
 app.ontoolinput = () => {
   if (!DATA) {
-    document.getElementById('loadingBox').textContent = 'Scanning local Antigravity conversation logs...';
+    setLoadingState('Scanning local Antigravity conversation logs...', false);
   }
 };
 
@@ -2449,7 +2456,7 @@ app.onhostcontextchanged = (ctx) => {
 async function boot() {
   window.addEventListener('error', (ev) => {
     if (!DATA) {
-      document.getElementById('loadingBox').textContent = `UI error: ${ev.message}`;
+      setLoadingState(`UI error: ${ev.message}`, true);
     }
   });
   try {
@@ -2473,13 +2480,13 @@ async function boot() {
           if (res?.structuredContent) applyData(res.structuredContent);
         } catch (err) {
           if (!DATA) {
-            document.getElementById('loadingBox').textContent = `Could not load usage data: ${err?.message || err}`;
+            setLoadingState(`Could not load usage data: ${err?.message || err}`, true);
           }
         }
       }, 1500);
     }
   } catch (err) {
-    document.getElementById('loadingBox').textContent = `Could not connect to MCP host: ${err?.message || err}`;
+    setLoadingState(`Could not connect to MCP host: ${err?.message || err}`, true);
   }
 }
 
