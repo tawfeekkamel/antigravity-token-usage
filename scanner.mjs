@@ -2,6 +2,99 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
+import { computeTokenCost, fmtUsd, PRICING_UPDATED_AT } from './pricing.mjs';
+
+// Built-in Antigravity protobuf Model enum ID -> canonical model name registry.
+// Sources: Antigravity official model metadata & community adapters (legacy 200-399 + MODEL_PLACEHOLDER_M{N} = 1000+N).
+export const KNOWN_MODEL_ENUMS = {
+  // Legacy protobuf enum IDs
+  246: 'gemini-2.5-pro',
+  281: 'claude-sonnet-4',
+  282: 'claude-sonnet-4',
+  290: 'claude-opus-4',
+  291: 'claude-opus-4-thinking',
+  312: 'gemini-2.5-flash',
+  313: 'gemini-2.5-flash-thinking',
+  327: 'gemini-2.5-pro',
+  329: 'gemini-2.5-flash-thinking',
+  330: 'gemini-2.5-flash-lite',
+  331: 'gemini-2.5-pro',
+  332: 'gemini-2.5-flash',
+  333: 'claude-sonnet-4-5',
+  334: 'claude-sonnet-4-5-thinking',
+  340: 'claude-haiku-4-5',
+  341: 'claude-haiku-4-5-thinking',
+  342: 'gpt-oss-120b-medium',
+  // Dynamic placeholder enum IDs (MODEL_PLACEHOLDER_M{N} => 1000 + N)
+  1007: 'gemini-3-pro-high',
+  1008: 'gemini-3-pro-low',
+  1012: 'claude-opus-4-5-thinking',
+  1016: 'gemini-3.1-pro-high',
+  1018: 'gemini-3-flash',
+  1019: 'tab-flash-lite-preview',
+  1020: 'gemini-3.5-flash-medium',
+  1021: 'gemini-3.1-flash-image',
+  1026: 'claude-opus-4-6-thinking',
+  1028: 'tab-jump-flash-lite-preview',
+  1035: 'claude-sonnet-4-6-thinking',
+  1036: 'gemini-3.1-pro-low',
+  1037: 'gemini-3.1-pro-high',
+  1047: 'gemini-3-flash',
+  1050: 'gemini-3.1-flash-lite',
+  1071: 'gemini-3.6-flash-high',
+  1072: 'gemini-3.6-flash-medium',
+  1073: 'gemini-3.6-flash-low',
+  1084: 'gemini-3.5-flash-high',
+  1132: 'gemini-3.5-flash-high',
+  1133: 'gemini-3.5-flash-high',
+  1187: 'gemini-3.5-flash-extra-low',
+  1196: 'gemini-3.6-flash-tiered',
+  1198: 'gemini-3.5-flash-lite',
+  1266: 'gemini-3.6-flash',
+  1298: 'gemini-3.7-flash-high',
+  1299: 'gemini-3.7-flash-medium',
+  1300: 'gemini-3.7-flash-low',
+  1301: 'gemini-3.7-flash-tiered',
+  1318: 'gemini-3.8-flash-high',
+  1319: 'gemini-3.8-flash-medium',
+  1320: 'gemini-3.8-flash-low',
+  1322: 'gemini-3.8-flash-tiered',
+  1400: 'claude-opus-5-5-low',
+  1401: 'claude-opus-5-5-medium',
+  1402: 'claude-opus-5-5-high',
+  1403: 'claude-sonnet-5-5-low',
+  1404: 'claude-sonnet-5-5-medium',
+  1405: 'claude-sonnet-5-5-high',
+  1416: 'gemini-4-argon-xhigh',
+  1417: 'gemini-4-argon-high',
+  1418: 'gemini-4-argon-medium',
+  1419: 'gemini-4-argon-low',
+  1421: 'gemini-4-argon',
+  1427: 'gemini-4-carbon-high',
+  1437: 'gemini-4-carbon-medium',
+  1438: 'gemini-4-carbon-low',
+  1525: 'gemini-4-hydrogen-high',
+  1526: 'gemini-4-hydrogen-medium',
+  1527: 'gemini-4-hydrogen-low',
+  1528: 'gemini-4-hydrogen-xhigh',
+  1530: 'gemini-4-hydrogen-tiered-high',
+  1531: 'gemini-4-hydrogen-tiered-xhigh',
+  1532: 'gemini-4-neon-high',
+  1533: 'gemini-4-neon-medium',
+  1534: 'gemini-4-neon-low',
+  1535: 'gemini-4-neon-xhigh',
+  1537: 'gemini-pro-orchestrator-neon',
+  1556: 'gemini-4-helium-high',
+  1557: 'gemini-4-helium-medium',
+  1558: 'gemini-4-helium-low',
+  1559: 'gemini-4-helium-xhigh',
+  1578: 'gemini-4-hydrogen-sonar',
+  1667: 'gemini-pro-orchestrator',
+  1668: 'gemini-pro-orchestrator-argon',
+  1669: 'gemini-flash-worker-agy',
+  1670: 'gemini-4-carbon-high',
+  1681: 'gemini-pro-orchestrator-argon',
+};
 
 function parseProtoShallow(buf) {
   const fields = [];
@@ -443,7 +536,7 @@ export function scanTokenUsage() {
   // Bucket tuple:
   //   [0:convIdx, 1:day, 2:model, 3:in, 4:cr, 5:out, 6:think, 7:steps]
   const rawEntries = [];
-  const resolveModel = (id) => enumToName[id] || (id ? `model-id-${id}` : 'unknown');
+  const resolveModel = (id) => enumToName[id] || KNOWN_MODEL_ENUMS[id] || (id ? `model-id-${id}` : 'unknown');
 
   const collectEntry = (id, title, isSub, project, parentId, calls, isEst, uiSteps) => {
     let cIn = 0;
@@ -635,6 +728,8 @@ export function summarizeUsage(data, opts = {}) {
 
   let exactIn = 0, exactCr = 0, exactOut = 0, exactThink = 0, exactCalls = 0;
   let estTot = 0, estCalls = 0;
+  let estApiCost = 0, estCacheSavings = 0, estCostWithoutCache = 0;
+  let exactMatchedCost = 0, fallbackEstimatedCost = 0;
   const byModel = {};
   const byProject = {};
 
@@ -663,6 +758,13 @@ export function summarizeUsage(data, opts = {}) {
       exactThink += think;
       exactCalls += steps;
     }
+    const costInfo = computeTokenCost(m, inp, cr, out, think);
+    estApiCost += costInfo.estimatedApiCost;
+    estCacheSavings += costInfo.cacheSavings;
+    estCostWithoutCache += costInfo.costWithoutCache;
+    if (costInfo.isFallback) fallbackEstimatedCost += costInfo.estimatedApiCost;
+    else exactMatchedCost += costInfo.estimatedApiCost;
+
     byModel[m] = (byModel[m] || 0) + (inp + cr + out);
     byProject[proj] = (byProject[proj] || 0) + (inp + cr + out);
   }
@@ -681,12 +783,16 @@ export function summarizeUsage(data, opts = {}) {
     .map(([m, t]) => `${m}: ${fmtM(t)}`)
     .join(', ');
 
+  const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
   const parts = [
     `Exact (.db/transcript): ${fmtM(exactTot)} tokens across ${exactCalls.toLocaleString('en-US')} model calls (Uncached In: ${fmtM(exactIn)}, Cache Read: ${fmtM(exactCr)} [${hitRate}% hit], Output: ${fmtM(exactOut)} incl. ${fmtM(exactThink)} thinking).`,
   ];
   if (includeLegacy && estTot > 0) {
     parts.push(`Legacy encrypted .pb estimates: ~${fmtM(estTot)} tokens (~${estCalls.toLocaleString('en-US')} est. calls). Combined: ~${fmtM(exactTot + estTot)} tokens.`);
   }
+  parts.push(
+    `Est. API-equivalent value: ~${fmtUsd(estApiCost)} (caching saved ~${fmtUsd(estCacheSavings)}; public API ref. rates, not subscription billing).`
+  );
   if (topProjects) parts.push(`Top projects: ${topProjects}.`);
   if (topModels) parts.push(`Top models: ${topModels}.`);
 
@@ -701,6 +807,13 @@ export function summarizeUsage(data, opts = {}) {
       exactCalls,
       legacyEstimatedTotal: estTot,
       combinedTotal: exactTot + estTot,
+      estApiCostUsd: round2(estApiCost),
+      estCacheSavingsUsd: round2(estCacheSavings),
+      estCostWithoutCacheUsd: round2(estCostWithoutCache),
+      exactMatchedCostUsd: round2(exactMatchedCost),
+      fallbackEstimatedCostUsd: round2(fallbackEstimatedCost),
+      hasFallbackPricing: fallbackEstimatedCost > 0,
+      pricingUpdatedAt: PRICING_UPDATED_AT,
       topProjects: Object.entries(byProject)
         .sort((a, b) => b[1] - a[1])
         .slice(0, 10)

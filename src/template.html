@@ -342,7 +342,7 @@
       gap: 6px;
     }
     .label-muted { font-size: 12px; color: var(--fg-3); }
-    select, input[type="search"] {
+    select, input[type="search"], input[type="text"], input[type="number"] {
       background: var(--bg-1);
       color: var(--fg-1);
       border: 1px solid var(--bd-1);
@@ -351,7 +351,10 @@
       font-size: 12px;
       font-family: inherit;
     }
-    select:focus, input[type="search"]:focus { outline: 1px solid var(--accent); border-color: var(--accent); }
+    select:focus, input[type="search"]:focus, input[type="text"]:focus, input[type="number"]:focus {
+      outline: 1px solid var(--accent);
+      border-color: var(--accent);
+    }
     .check-pill {
       display: inline-flex;
       align-items: center;
@@ -780,6 +783,112 @@
       border-radius: 9px;
       padding: 9px 10px;
     }
+    .modal-wide { max-width: 920px; }
+    .modal-pricing { max-width: 720px; }
+    .link-btn {
+      appearance: none;
+      background: none;
+      border: none;
+      padding: 0;
+      color: var(--accent);
+      font: inherit;
+      font-size: 11.5px;
+      cursor: pointer;
+      text-decoration: underline;
+      text-underline-offset: 2px;
+    }
+    .link-btn:hover { opacity: 0.85; }
+    .cost-strip {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px 18px;
+      padding: 12px 15px;
+    }
+    .cost-strip-metrics {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 12px 22px;
+      min-width: 0;
+    }
+    .cost-strip-item {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+    }
+    .cost-strip-val {
+      font-size: 18px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+    .share-workbench {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 16px;
+      align-items: start;
+    }
+    @media (min-width: 780px) {
+      .share-workbench { grid-template-columns: minmax(0, 1.35fr) minmax(260px, 0.9fr); }
+    }
+    .share-preview-box {
+      background: var(--bg-1);
+      border: 1px solid var(--bd-2);
+      border-radius: 12px;
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      min-height: 220px;
+    }
+    .share-preview-img {
+      display: block;
+      max-width: 100%;
+      max-height: 440px;
+      width: auto;
+      height: auto;
+      border-radius: 8px;
+      border: 1px solid var(--bd-2);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+    }
+    .share-controls {
+      display: flex;
+      flex-direction: column;
+      gap: 11px;
+    }
+    .share-field {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .share-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding-top: 8px;
+      border-top: 1px solid var(--bd-2);
+    }
+    .share-status {
+      font-size: 12px;
+      color: var(--fg-2);
+      padding: 7px 10px;
+      border-radius: 8px;
+      background: var(--bg-1);
+      border: 1px solid var(--bd-2);
+      line-height: 1.4;
+    }
+    .rate-input {
+      width: 68px;
+      padding: 3px 6px !important;
+      text-align: right;
+    }
+    .flex-between { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+    .trunc { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .cost-grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; font-size: 11.5px; color: var(--fg-2); padding-top: 6px; border-top: 1px solid var(--bd-2); }
     .hidden { display: none !important; }
     .empty-state {
       padding: 34px 16px;
@@ -952,7 +1061,7 @@
         <div style="min-width:0;">
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
             <h1>Token Usage Dashboard</h1>
-            <span id="versionBadge" class="badge mono">v1.3.1</span>
+            <span id="versionBadge" class="badge mono">v1.4.0</span>
           </div>
           <p id="subtitle" class="subtitle">Connecting to local Token Usage server...</p>
         </div>
@@ -976,6 +1085,10 @@
         </button>
         <button id="checkUpdateBtn" class="btn" title="Opt-in check against GitHub Releases">Check Updates</button>
         <button id="resetBtn" class="btn hidden">Reset Filters</button>
+        <button id="shareCardBtn" class="btn" title="Generate a privacy-safe PNG Share Card or Antigravity Wrapped">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M8 2.2v7.3M5 5.2 8 2.2l3 3M3 9.5v3a1.3 1.3 0 0 0 1.3 1.3h7.4A1.3 1.3 0 0 0 13 12.5v-3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span>Share Card</span>
+        </button>
         <button id="exportCsvBtn" class="btn btn-primary">Export CSV</button>
       </div>
     </header>
@@ -1053,6 +1166,7 @@
       <!-- FACE 1: SIMPLE -->
       <div id="viewSimple" class="hidden" style="display:flex;flex-direction:column;gap:14px;">
         <section id="simpleKpiGrid" class="kpi-grid-simple"></section>
+        <section id="simpleCostStrip" class="card cost-strip"></section>
         <section class="card">
           <div class="card-head">
             <div>
@@ -1219,6 +1333,7 @@
               <input id="searchInput" type="search" placeholder="Search title, project, or ID..." style="width:220px;" />
               <select id="sortSelect">
                 <option value="total">Sort: Total Tokens</option>
+                <option value="cost">Sort: Est. API Value</option>
                 <option value="uncached">Sort: Uncached Input</option>
                 <option value="cache">Sort: Cache Read</option>
                 <option value="output">Sort: Output</option>
@@ -1240,6 +1355,7 @@
                   <th class="num">Cache Read</th>
                   <th class="num">Output</th>
                   <th class="num">Total</th>
+                  <th class="num" title="Estimated from public API token pricing for comparison — does not reflect actual Antigravity subscription billing">Est. Value</th>
                   <th class="num">Focus</th>
                 </tr>
               </thead>
@@ -1258,16 +1374,109 @@
 
   <div id="tooltip" class="tooltip hidden"></div>
 
-  <div id="detailModal" class="modal-backdrop hidden">
+  <div id="detailModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
     <div class="modal">
       <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:10px;">
         <div style="min-width:0;">
           <div id="modalBadges" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:6px;"></div>
           <h3 id="modalTitle" style="margin:0;font-size:15px;font-weight:600;word-break:break-word;"></h3>
         </div>
-        <button id="closeModalBtn" style="background:none;border:none;color:var(--fg-2);font-size:20px;line-height:1;cursor:pointer;">&times;</button>
+        <button id="closeModalBtn" aria-label="Close conversation details" style="background:none;border:none;color:var(--fg-2);font-size:20px;line-height:1;cursor:pointer;">&times;</button>
       </div>
       <div id="modalBody" style="display:flex;flex-direction:column;gap:12px;font-size:12px;"></div>
+    </div>
+  </div>
+
+  <!-- SHARE CARD & ANTIGRAVITY WRAPPED MODAL -->
+  <div id="shareModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="shareModalTitle">
+    <div class="modal modal-wide">
+      <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:10px;">
+        <div style="min-width:0;">
+          <h3 id="shareModalTitle" style="margin:0;font-size:15px;font-weight:650;">Share Card &amp; Antigravity Wrapped</h3>
+          <p class="label-muted" style="margin:2px 0 0;">100% client-side PNG generator — nothing is uploaded anywhere.</p>
+        </div>
+        <button id="closeShareModalBtn" aria-label="Close share card modal" style="background:none;border:none;color:var(--fg-2);font-size:20px;line-height:1;cursor:pointer;">&times;</button>
+      </div>
+
+      <div class="share-workbench">
+        <div class="share-preview-box">
+          <img id="sharePreviewImg" class="share-preview-img" alt="Rendered Antigravity Token Usage Share Card preview" />
+          <div id="shareEmptyState" class="empty-state hidden" style="padding:28px 14px;">
+            No token activity in this selection. Choose another time range or year to generate a Share Card.
+          </div>
+          <div id="sharePreviewHint" class="label-muted" style="font-size:11.5px;text-align:center;">
+            Tip: Right-click the preview image anytime to Copy Image or Save Image As.
+          </div>
+        </div>
+
+        <div class="share-controls">
+          <div class="share-field">
+            <span class="drawer-label"><span>Card Mode</span></span>
+            <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+              <div id="shareModeSeg" class="seg" role="group" aria-label="Card mode">
+                <button class="seg-btn active" data-share-mode="active">Active View</button>
+                <button class="seg-btn" data-share-mode="wrapped">Year Wrapped</button>
+              </div>
+              <select id="shareYearSelect" class="hidden" aria-label="Wrapped year" style="min-width:86px;"></select>
+            </div>
+          </div>
+
+          <div class="share-field">
+            <span class="drawer-label"><span>Card Theme</span></span>
+            <div id="shareThemeSeg" class="seg" role="group" aria-label="Card theme">
+              <button class="seg-btn active" data-share-theme="dark">Stellar Dark</button>
+              <button class="seg-btn" data-share-theme="light">Stellar Light</button>
+            </div>
+          </div>
+
+          <div class="share-field">
+            <span class="drawer-label"><span>Aspect Ratio</span></span>
+            <div id="shareAspectSeg" class="seg" role="group" aria-label="Card aspect ratio">
+              <button class="seg-btn active" data-share-aspect="landscape">Landscape (1200×675)</button>
+              <button class="seg-btn" data-share-aspect="square">Square (1080×1080)</button>
+            </div>
+          </div>
+
+          <div class="share-field">
+            <span class="drawer-label"><span>Privacy &amp; Visibility</span></span>
+            <label class="toggle-row">
+              <span>Hide project &amp; chat names</span>
+              <input id="sharePrivacyToggle" type="checkbox" checked />
+            </label>
+            <label class="toggle-row">
+              <span>Show Est. API Value &amp; Cache Savings</span>
+              <input id="shareCostToggle" type="checkbox" checked />
+            </label>
+          </div>
+
+          <div class="share-field">
+            <label for="shareHandleInput" class="drawer-label"><span>Optional Handle / Label</span></label>
+            <input id="shareHandleInput" type="text" maxlength="36" placeholder="@username (optional)" />
+          </div>
+
+          <div class="share-actions">
+            <button id="shareDownloadBtn" class="btn btn-primary">Download PNG</button>
+            <button id="shareCopyImgBtn" class="btn">Copy Image</button>
+            <button id="shareCopyTextBtn" class="btn">Copy Text Post</button>
+          </div>
+
+          <div id="shareStatusMsg" class="share-status hidden" role="status" aria-live="polite"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- PRICING ASSUMPTIONS & RATE OVERRIDES MODAL -->
+  <div id="pricingModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="pricingModalTitle">
+    <div class="modal modal-pricing">
+      <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:10px;">
+        <div style="min-width:0;">
+          <h3 id="pricingModalTitle" style="margin:0;font-size:15px;font-weight:650;">API-Equivalent Pricing &amp; Assumptions</h3>
+          <p class="label-muted" style="margin:2px 0 0;">Offline public reference rates (USD per 1M tokens) · Zero external fetches.</p>
+        </div>
+        <button id="closePricingModalBtn" aria-label="Close pricing modal" style="background:none;border:none;color:var(--fg-2);font-size:20px;line-height:1;cursor:pointer;">&times;</button>
+      </div>
+      <div id="pricingModalBody" style="display:flex;flex-direction:column;gap:12px;font-size:12px;"></div>
     </div>
   </div>
 

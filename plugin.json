@@ -1,8 +1,8 @@
 {
   "name": "token-usage",
   "displayName": "Token Usage",
-  "version": "1.3.1",
-  "description": "Local, read-only Antigravity token usage dashboard scanning your chat databases, transcripts, and legacy summaries with project, conversation, model, caching, and thinking-token breakdowns.",
+  "version": "1.4.0",
+  "description": "Local, read-only Antigravity token usage dashboard scanning your chat databases, transcripts, and legacy summaries with API-equivalent value & cache savings, 1-click Share Cards / Antigravity Wrapped, and project, conversation, model, caching, and thinking-token breakdowns.",
   "author": {
     "name": "tawfeekkamel",
     "url": "https://github.com/tawfeekkamel"

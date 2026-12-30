@@ -12,12 +12,31 @@ fs.mkdirSync(distDir, { recursive: true });
 fs.mkdirSync(releaseDir, { recursive: true });
 
 // 1. Bundle browser MCP App UI into single self-contained HTML
+const trimHtmlTemplates = {
+  name: 'trim-html-templates',
+  setup(build) {
+    build.onLoad({ filter: /src[\\/]app\.js$/ }, (args) => {
+      const contents = fs
+        .readFileSync(args.path, 'utf8')
+        .replace(/`\r?\n[ \t]+</g, '`<')
+        .replace(/>\r?\n[ \t]+`/g, '>`')
+        .replace(/>\r?\n[ \t]+</g, '><')
+        .replace(/>\r?\n[ \t]+\$\{/g, '>${')
+        .replace(/\}\r?\n[ \t]+</g, '}<')
+        .replace(/"\r?\n[ \t]+([a-z-]+=")/g, '" $1');
+      return { contents, loader: 'js' };
+    });
+  },
+};
+
 const uiRes = await esbuild.build({
   entryPoints: [path.join(__dirname, 'src', 'app.js')],
   bundle: true,
   minify: true,
+  legalComments: 'none',
   format: 'iife',
   target: ['es2020'],
+  plugins: [trimHtmlTemplates],
   write: false,
 });
 
@@ -28,6 +47,8 @@ if (styleMatch) {
   const cssRes = await esbuild.transform(styleMatch[1], { loader: 'css', minify: true });
   template = template.replace(styleMatch[0], () => `<style>${cssRes.code.trim()}</style>`);
 }
+// Collapse HTML comments and inter-tag indentation outside <style>/<script> to keep dist/app.html lean
+template = template.replace(/<!--[\s\S]*?-->/g, '').replace(/>\s+</g, '><');
 const html = template.replace('/*__APP_BUNDLE__*/', () => uiJs);
 
 // Verify the embedded script parses cleanly
@@ -65,11 +86,13 @@ const BUNDLE_FILES = [
   'README.md',
   'LICENSE',
   'build.mjs',
+  'pricing.mjs',
   'scanner.mjs',
   'server.mjs',
   'assets/logo.svg',
   'skills/token-usage/SKILL.md',
   'src/app.js',
+  'src/share-card.js',
   'src/template.html',
   'dist/app.html',
   'dist/server.mjs',

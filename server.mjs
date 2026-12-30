@@ -18,7 +18,7 @@ const PLUGIN_ROOT = fs.existsSync(path.join(__dirname, 'plugin.json'))
   ? __dirname
   : path.resolve(__dirname, '..');
 
-export const APP_VERSION = '1.3.1';
+export const APP_VERSION = '1.4.0';
 export const ROUTER_API_VERSION = 1;
 
 const REPO_SLUG = 'tawfeekkamel/antigravity-token-usage';
@@ -37,11 +37,13 @@ const ALLOWED_UPDATE_FILES = [
   'README.md',
   'LICENSE',
   'build.mjs',
+  'pricing.mjs',
   'scanner.mjs',
   'server.mjs',
   'assets/logo.svg',
   'skills/token-usage/SKILL.md',
   'src/app.js',
+  'src/share-card.js',
   'src/template.html',
   'dist/app.html',
   'dist/server.mjs',

@@ -3,12 +3,32 @@ import {
   applyDocumentTheme,
   applyHostStyleVariables,
 } from '@modelcontextprotocol/ext-apps';
+import {
+  computeTokenCost,
+  resolveModelPricing,
+  fmtUsd,
+  MODEL_PRICING_RULES,
+  LEGACY_FALLBACK_RATE,
+  UNMAPPED_FALLBACK_RATE,
+  PRICING_UPDATED_AT,
+  PRICING_DISCLAIMER,
+} from '../pricing.mjs';
+import {
+  getAvailableYears,
+  computeShareStats,
+  renderShareCardCanvas,
+  buildShareTextPost,
+} from './share-card.js';
 
 let DATA = null;
 let convById = {};
+let convCostMap = {};
 let reloadCountdownTimer = null;
 let autoReloadNotifiedVersion = null;
 let triggerAutoReloadFn = null;
+let lastShareCanvas = null;
+let lastShareStats = null;
+let shareHandleTimer = null;
 
 const STORAGE_KEY = 'ag_token_usage_ui_v2';
 
@@ -20,6 +40,7 @@ const DEFAULT_CUSTOM = {
   breakdownType: 'bars', // 'bars' | 'table'
   widgets: {
     kpis: true,
+    cost: true,
     timeline: true,
     composition: true,
     thinking: true,
@@ -31,6 +52,7 @@ const DEFAULT_CUSTOM = {
 
 const WIDGET_META = [
   { id: 'kpis', label: 'KPI Summary' },
+  { id: 'cost', label: 'API Value & Savings' },
   { id: 'timeline', label: 'Usage Timeline' },
   { id: 'composition', label: 'Token Composition' },
   { id: 'thinking', label: 'Thinking Share' },
@@ -57,6 +79,12 @@ function savePrefs(showNotice = false) {
       JSON.stringify({
         face: state.face,
         custom: state.custom,
+        pricing: state.pricing,
+        sharePrefs: {
+          handle: state.share.handle,
+          theme: state.share.theme,
+          aspect: state.share.aspect,
+        },
       })
     );
   } catch {
@@ -87,6 +115,22 @@ const state = {
       ...(savedPrefs?.custom?.widgets || {}),
     },
   },
+  pricing: {
+    includeFallback: savedPrefs?.pricing?.includeFallback !== false,
+    overrides:
+      savedPrefs?.pricing?.overrides && typeof savedPrefs.pricing.overrides === 'object'
+        ? savedPrefs.pricing.overrides
+        : {},
+  },
+  share: {
+    mode: 'active',
+    year: '',
+    theme: savedPrefs?.sharePrefs?.theme === 'light' ? 'light' : 'dark',
+    aspect: savedPrefs?.sharePrefs?.aspect === 'square' ? 'square' : 'landscape',
+    privacyMode: true, // Always ON by default for privacy safety
+    showCost: true,
+    handle: typeof savedPrefs?.sharePrefs?.handle === 'string' ? savedPrefs.sharePrefs.handle.slice(0, 36) : '',
+  },
   range: 'all',
   session: 'all',
   project: 'all',
@@ -101,6 +145,50 @@ const state = {
   showAllProjects: false,
   showAllConvs: false,
 };
+
+function pricingOpts() {
+  return {
+    overrides: state.pricing.overrides,
+    includeFallback: state.pricing.includeFallback,
+  };
+}
+
+function rebuildConvCostMap() {
+  convCostMap = {};
+  if (!DATA || !Array.isArray(DATA.buckets)) return;
+  const opts = pricingOpts();
+  for (let i = 0; i < DATA.buckets.length; i++) {
+    const b = DATA.buckets[i];
+    const c = DATA.convs[b[0]];
+    if (!c) continue;
+    const id = c[0];
+    let entry = convCostMap[id];
+    if (!entry) {
+      entry = {
+        cost: 0,
+        cacheSavings: 0,
+        costWithoutCache: 0,
+        uncachedCost: 0,
+        cacheReadCost: 0,
+        outputCost: 0,
+        thinkingCostShare: 0,
+        hasFallback: false,
+        unpricedTokens: 0,
+      };
+      convCostMap[id] = entry;
+    }
+    const ci = computeTokenCost(b[2], b[3], b[4], b[5], b[6], opts);
+    entry.cost += ci.estimatedApiCost;
+    entry.cacheSavings += ci.cacheSavings;
+    entry.costWithoutCache += ci.costWithoutCache;
+    entry.uncachedCost += ci.uncachedInputCost;
+    entry.cacheReadCost += ci.cacheReadCost;
+    entry.outputCost += ci.outputCost;
+    entry.thinkingCostShare += ci.thinkingCostShare;
+    if (ci.isFallback && !ci.unpriced) entry.hasFallback = true;
+    if (ci.unpriced) entry.unpricedTokens += b[3] + b[4] + b[5];
+  }
+}
 
 const fmtInt = (n) => Math.round(n || 0).toLocaleString('en-US');
 const fmtCompact = (n) => {
@@ -227,11 +315,17 @@ function getFilteredConvs(ignoreConv = false, ignoreSearch = false) {
   });
 }
 
-// Single-pass summary aggregation (reused by KPIs, Orbital Dial, Composition, Thinking Share)
+// Single-pass summary aggregation (reused by KPIs, Cost & Savings, Orbital Dial, Composition, Thinking Share)
 function summarizeBuckets(buckets, convs) {
   let inp = 0, cr = 0, out = 0, think = 0, steps = 0;
   let exactTot = 0, estTot = 0, mainTok = 0, subTok = 0;
+  let cost = 0, cacheSavings = 0, costWithoutCache = 0;
+  let uncachedCost = 0, cacheReadCost = 0, outputCost = 0, thinkingCostShare = 0;
+  let exactMatchedCost = 0, fallbackCost = 0, fallbackTokens = 0, unpricedTokens = 0;
   const projTotals = {};
+  const modelCosts = {};
+  const pOpts = pricingOpts();
+
   for (let i = 0; i < buckets.length; i++) {
     const b = buckets[i];
     const c = DATA.convs[b[0]];
@@ -241,6 +335,27 @@ function summarizeBuckets(buckets, convs) {
     out += b[5];
     think += b[6];
     steps += b[7];
+
+    const ci = computeTokenCost(b[2], b[3], b[4], b[5], b[6], pOpts);
+    cost += ci.estimatedApiCost;
+    cacheSavings += ci.cacheSavings;
+    costWithoutCache += ci.costWithoutCache;
+    uncachedCost += ci.uncachedInputCost;
+    cacheReadCost += ci.cacheReadCost;
+    outputCost += ci.outputCost;
+    thinkingCostShare += ci.thinkingCostShare;
+    if (ci.unpriced) {
+      unpricedTokens += tot;
+    } else if (ci.isFallback) {
+      fallbackCost += ci.estimatedApiCost;
+      fallbackTokens += tot;
+    } else {
+      exactMatchedCost += ci.estimatedApiCost;
+    }
+    if (ci.estimatedApiCost > 0) {
+      modelCosts[b[2]] = (modelCosts[b[2]] || 0) + ci.estimatedApiCost;
+    }
+
     if (c) {
       if (c[11] === 1) estTot += tot;
       else exactTot += tot;
@@ -254,9 +369,14 @@ function summarizeBuckets(buckets, convs) {
   const total = totalIn + out;
   const hitNum = totalIn > 0 ? (cr / totalIn) * 100 : 0;
   const thinkNum = out > 0 ? (think / out) * 100 : 0;
+  const savingsPctNum = costWithoutCache > 0 ? (cacheSavings / costWithoutCache) * 100 : 0;
   let topProj = null;
   for (const [k, v] of Object.entries(projTotals)) {
     if (!topProj || v > topProj[1]) topProj = [k, v];
+  }
+  let topCostModel = null;
+  for (const [k, v] of Object.entries(modelCosts)) {
+    if (!topCostModel || v > topCostModel[1]) topCostModel = [k, v];
   }
   let exactConvs = 0, estConvs = 0;
   for (let i = 0; i < convs.length; i++) {
@@ -280,6 +400,21 @@ function summarizeBuckets(buckets, convs) {
     hitPct: hitNum.toFixed(1),
     thinkNum,
     thinkPct: thinkNum.toFixed(1),
+    cost,
+    cacheSavings,
+    costWithoutCache,
+    uncachedCost,
+    cacheReadCost,
+    outputCost,
+    thinkingCostShare,
+    exactMatchedCost,
+    fallbackCost,
+    fallbackTokens,
+    unpricedTokens,
+    hasFallbackPricing: fallbackCost > 0,
+    savingsPctNum,
+    savingsPct: savingsPctNum.toFixed(1),
+    topCostModel,
     topProj,
     exactConvs,
     estConvs,
@@ -318,6 +453,7 @@ function groupProjects() {
   const scoped = getFilteredBuckets({ ignoreProject: true, ignoreConv: true });
   const map = {};
   let grand = 0;
+  const pOpts = pricingOpts();
   for (let i = 0; i < scoped.length; i++) {
     const b = scoped[i];
     const c = DATA.convs[b[0]];
@@ -332,6 +468,8 @@ function groupProjects() {
         out: 0,
         steps: 0,
         total: 0,
+        cost: 0,
+        cacheSavings: 0,
         mainIds: new Set(),
         subIds: new Set(),
         exactTot: 0,
@@ -340,11 +478,14 @@ function groupProjects() {
       map[p] = row;
     }
     const tot = b[3] + b[4] + b[5];
+    const ci = computeTokenCost(b[2], b[3], b[4], b[5], b[6], pOpts);
     row.inp += b[3];
     row.cr += b[4];
     row.out += b[5];
     row.steps += b[7];
     row.total += tot;
+    row.cost += ci.estimatedApiCost;
+    row.cacheSavings += ci.cacheSavings;
     if (c[2] === 1) row.subIds.add(c[0]);
     else row.mainIds.add(c[0]);
     if (c[11] === 1) row.estTot += tot;
@@ -361,21 +502,37 @@ function groupModels() {
   const scoped = getFilteredBuckets({ ignoreModel: true });
   const map = {};
   let grand = 0;
+  const pOpts = pricingOpts();
   for (let i = 0; i < scoped.length; i++) {
     const b = scoped[i];
     const c = DATA.convs[b[0]];
     const m = b[2];
     let row = map[m];
     if (!row) {
-      row = { model: m, inp: 0, cr: 0, out: 0, steps: 0, total: 0, isEst: c ? c[11] : 0 };
+      const rate = resolveModelPricing(m, pOpts.overrides);
+      row = {
+        model: m,
+        inp: 0,
+        cr: 0,
+        out: 0,
+        steps: 0,
+        total: 0,
+        cost: 0,
+        cacheSavings: 0,
+        isEst: c ? c[11] : 0,
+        isFallback: Boolean(rate.isFallback),
+      };
       map[m] = row;
     }
     const tot = b[3] + b[4] + b[5];
+    const ci = computeTokenCost(m, b[3], b[4], b[5], b[6], pOpts);
     row.inp += b[3];
     row.cr += b[4];
     row.out += b[5];
     row.steps += b[7];
     row.total += tot;
+    row.cost += ci.estimatedApiCost;
+    row.cacheSavings += ci.cacheSavings;
     grand += tot;
   }
   return {
@@ -388,6 +545,7 @@ function applyData(payload) {
   if (!payload || !Array.isArray(payload.buckets)) return;
   DATA = payload;
   convById = Object.fromEntries(DATA.convs.map((c) => [c[0], c]));
+  rebuildConvCostMap();
 
   if (payload.initialFilters) {
     state.range = payload.initialFilters.range || 'all';
@@ -445,8 +603,8 @@ function applyData(payload) {
     autoReloadNotifiedVersion = payload.diskVersion;
     triggerAutoReloadFn({
       targetVersion: payload.diskVersion,
-      currentVersion: payload.version || '1.3.1',
-      titleHtml: `<strong style="color:var(--accent);">Update v${esc(payload.diskVersion)} is already installed on disk</strong> <span class="label-muted">(running v${esc(payload.version || '1.3.1')})</span>`,
+      currentVersion: payload.version || '1.4.0',
+      titleHtml: `<strong style="color:var(--accent);">Update v${esc(payload.diskVersion)} is already installed on disk</strong> <span class="label-muted">(running v${esc(payload.version || '1.4.0')})</span>`,
       releaseUrl: `${payload.repoUrl || 'https://github.com/tawfeekkamel/antigravity-token-usage'}/releases`,
     });
   }
@@ -459,6 +617,7 @@ function applyData(payload) {
     : '';
   document.getElementById('footerNote').innerHTML = `
     <div><strong>100% local, read-only:</strong> <span class="mono">conversations/*.db</span> + <span class="mono">transcript.jsonl</span> fallback${fallbackNote} (${fmtInt(DATA.meta.dedupedCalls)} forked duplicate calls deduplicated by API response ID).</div>
+    <div><strong>Est. API-equiv. value:</strong> ${esc(PRICING_DISCLAIMER)} <button class="link-btn open-pricing-btn" type="button">View pricing table &amp; overrides</button></div>
     <div><strong>Legacy chats:</strong> ${DATA.meta.legacyPbSessions} encrypted <span class="mono">.pb</span> chats (${fmtInt(DATA.meta.legacyPbUiSteps)} UI steps) estimated at ~${fmtInt(DATA.meta.calibTokensPerUiStep)} tokens/UI step. Scanned: ${DATA.generatedAt ? DATA.generatedAt.replace('T', ' ').slice(0, 19) + ' UTC' : '—'}.</div>
   `;
 
@@ -1055,6 +1214,7 @@ function renderProjectListInto(container, data, opts = {}) {
               <th class="num">Calls</th>
               <th class="num">Cache %</th>
               <th class="num">Total</th>
+              <th class="num" title="${esc(PRICING_DISCLAIMER)}">Est. Value</th>
               <th class="num">Share</th>
             </tr>
           </thead>
@@ -1071,6 +1231,7 @@ function renderProjectListInto(container, data, opts = {}) {
                     <td class="num" style="color:var(--fg-2);">${fmtInt(r.steps)}</td>
                     <td class="num" style="color:var(--c1);">${hit}%</td>
                     <td class="num" style="font-weight:600;">${fmtCompact(r.total)}</td>
+                    <td class="num" style="color:var(--c5);">~${fmtUsd(r.cost, true)}</td>
                     <td class="num" style="color:var(--fg-3);">${pct}%</td>
                   </tr>
                 `;
@@ -1118,6 +1279,7 @@ function renderProjectListInto(container, data, opts = {}) {
             </span>
             <span class="model-nums tnum">
               ${compact ? '' : `<span class="hide-sm">Cache ${hit}%</span>`}
+              <span style="color:var(--c5);" title="Est. API-equiv. value">~${fmtUsd(r.cost, true)}</span>
               <span style="color:var(--fg-1);font-weight:600;">${estOnly ? '~' : ''}${fmtCompact(r.total)} <span class="label-muted" style="font-weight:400;">(${pct}%)</span></span>
             </span>
           </div>
@@ -1160,6 +1322,7 @@ function renderModelListInto(container, data, opts = {}) {
               <th class="num">Calls</th>
               <th class="num">Cache %</th>
               <th class="num">Total</th>
+              <th class="num" title="${esc(PRICING_DISCLAIMER)}">Est. Value</th>
               <th class="num">Share</th>
             </tr>
           </thead>
@@ -1170,12 +1333,14 @@ function renderModelListInto(container, data, opts = {}) {
                 const pct = data.grand > 0 ? ((r.total / data.grand) * 100).toFixed(1) : '0.0';
                 const hit = r.inp + r.cr > 0 ? ((r.cr / (r.inp + r.cr)) * 100).toFixed(0) : '0';
                 const dot = SERIES_COLORS[idx % SERIES_COLORS.length];
+                const valLbl = r.isFallback && !state.pricing.includeFallback ? 'unpriced' : `~${fmtUsd(r.cost, true)}`;
                 return `
                   <tr data-model="${esc(r.model)}" style="${sel ? 'background:var(--accent-soft);' : ''}">
                     <td><span class="model-name"><span class="dot" style="background:${dot}"></span>${esc(prettyModel(r.model))}</span></td>
                     <td class="num" style="color:var(--fg-2);">${fmtInt(r.steps)}</td>
                     <td class="num" style="color:var(--c1);">${hit}%</td>
                     <td class="num" style="font-weight:600;">${r.isEst ? '~' : ''}${fmtCompact(r.total)}</td>
+                    <td class="num" style="color:var(--c5);">${valLbl}</td>
                     <td class="num" style="color:var(--fg-3);">${pct}%</td>
                   </tr>
                 `;
@@ -1217,6 +1382,7 @@ function renderModelListInto(container, data, opts = {}) {
             </span>
             <span class="model-nums tnum">
               <span class="hide-sm">Cache ${hit}%</span>
+              <span style="color:var(--c5);" title="Est. API-equiv. value">${r.isFallback && !state.pricing.includeFallback ? 'unpriced' : `~${fmtUsd(r.cost, true)}`}</span>
               <span style="color:var(--fg-1);font-weight:600;">${r.isEst ? '~' : ''}${fmtCompact(r.total)} <span class="label-muted" style="font-weight:400;">(${pct}%)</span></span>
             </span>
           </div>
@@ -1277,22 +1443,59 @@ function buildKpiCardsHtml(s) {
       foot: s.estConvs > 0 ? `${s.exactConvs} exact · ${s.estConvs} legacy` : `${s.exactConvs} exact sessions`,
       dot: 'var(--c4)',
     },
+    {
+      label: 'Est. API Value',
+      value: `~${fmtUsd(s.cost, true)}`,
+      sub: `Saved ${fmtUsd(s.cacheSavings, true)} (${Math.round(s.savingsPctNum)}% off)`,
+      foot: `<span style="display:flex;align-items:center;justify-content:space-between;gap:6px;"><span class="trunc">${s.hasFallbackPricing ? 'Est. API-equiv. · fallback' : s.unpricedTokens > 0 ? `Est. API-equiv. · partial` : 'Est. API-equiv.'}</span><button class="link-btn open-pricing-btn" type="button" style="flex-shrink:0;">Rates</button></span>`,
+      dot: 'var(--c5)',
+      valColor: 'var(--c5)',
+      subColor: 'var(--c1)',
+      title: PRICING_DISCLAIMER,
+    },
   ];
   return cards
     .map(
       (c) => `
-      <div class="kpi">
+      <div class="kpi" ${c.title ? `title="${esc(c.title)}"` : ''}>
         <div class="kpi-top">
           <span>${c.label}</span>
           <span class="dot" style="background:${c.dot}"></span>
         </div>
-        <div class="kpi-val tnum">${c.value}</div>
+        <div class="kpi-val tnum" style="${c.valColor ? `color:${c.valColor}` : ''}">${c.value}</div>
         <div class="kpi-sub tnum" style="${c.subColor ? `color:${c.subColor}` : ''}">${c.sub}</div>
         <div class="kpi-foot tnum">${c.foot}</div>
       </div>
     `
     )
     .join('');
+}
+
+function buildCostWidgetInnerHtml(s) {
+  const totCost = s.cost > 0 ? s.cost : 1;
+  const pCr = ((s.cacheReadCost / totCost) * 100).toFixed(1);
+  const pIn = ((s.uncachedCost / totCost) * 100).toFixed(1);
+  const pOut = ((s.outputCost / totCost) * 100).toFixed(1);
+  const fallbackNote = s.hasFallbackPricing
+    ? `<span class="badge badge-warn" title="Some unmapped or legacy models used conservative fallback reference rates">Incl. fallback (${fmtUsd(s.fallbackCost, true)})</span>`
+    : s.unpricedTokens > 0
+      ? `<span class="badge">${fmtCompact(s.unpricedTokens)} unpriced</span>`
+      : '<span class="badge badge-ok">Matched rates</span>';
+
+  return `
+    <div class="flex-between" style="align-items:baseline;">
+      <div><div style="font-size:26px;font-weight:700;color:var(--c5);" class="tnum">~${fmtUsd(s.cost)}</div><div class="label-muted">Est. API-equiv. value</div></div>
+      <div style="text-align:right;" class="tnum"><div style="font-size:16px;font-weight:700;color:var(--c1);">${fmtUsd(s.cacheSavings)} <span style="font-size:12px;font-weight:500;">saved (${s.savingsPct}%)</span></div><div class="label-muted">Without cache: ${fmtUsd(s.costWithoutCache)}</div></div>
+    </div>
+    <div style="margin:10px 0 6px;">
+      <div class="split-bar" style="height:10px;"><div style="width:${pCr}%;background:var(--c1)"></div><div style="width:${pIn}%;background:var(--c2)"></div><div style="width:${pOut}%;background:var(--c3)"></div></div>
+      <div class="flex-between tnum" style="font-size:11.5px;color:var(--fg-2);"><span>Cache: <strong>${fmtUsd(s.cacheReadCost, true)}</strong></span><span>Uncached: <strong>${fmtUsd(s.uncachedCost, true)}</strong></span><span>Output: <strong>${fmtUsd(s.outputCost, true)}</strong></span></div>
+    </div>
+    <div class="comp-stats" style="margin-top:6px;">
+      <div class="stat-row"><span class="label-muted">Top Cost Model</span><span class="tnum trunc" style="font-weight:500;max-width:62%;">${s.topCostModel ? `${esc(prettyModel(s.topCostModel[0]))} (~${fmtUsd(s.topCostModel[1], true)})` : '—'}</span></div>
+      <div class="stat-row" style="align-items:center;">${fallbackNote}<button class="link-btn open-pricing-btn" type="button">Pricing Table &amp; Overrides</button></div>
+    </div>
+  `;
 }
 
 function buildThinkingCardInnerHtml(s, timelineRows) {
@@ -1343,14 +1546,16 @@ function buildThinkingCardInnerHtml(s, timelineRows) {
 
 function renderConvRowsHtml(visible) {
   if (!visible.length) {
-    return '<tr><td colspan="9" class="empty-state">No conversations match your filters.</td></tr>';
+    return '<tr><td colspan="10" class="empty-state">No conversations match your filters.</td></tr>';
   }
   return visible
     .map((c) => {
       const [id, title, sub, , last, steps, inp, cr, out, , models, isEst, proj] = c;
       const tot = inp + cr + out;
+      const cc = convCostMap[id];
       const t = isEst ? '~' : '';
       const isFocused = state.conversationId === id;
+      const costLbl = cc ? (cc.cost > 0 ? `~${fmtUsd(cc.cost, true)}` : cc.unpricedTokens > 0 ? 'unpriced' : '$0.00') : '$0.00';
       return `
         <tr data-id="${esc(id)}">
           <td>
@@ -1370,6 +1575,7 @@ function renderConvRowsHtml(visible) {
           <td class="num tnum" style="color:var(--c1);">${t}${fmtCompact(cr)}</td>
           <td class="num tnum" style="color:var(--c3);">${t}${fmtCompact(out)}</td>
           <td class="num tnum" style="font-weight:600;">${t}${fmtCompact(tot)}</td>
+          <td class="num tnum" style="color:var(--c5);" title="Est. API-equiv. value">${costLbl}</td>
           <td class="num">
             <button class="btn focus-conv-btn ${isFocused ? 'btn-primary' : ''}" data-focus-id="${esc(id)}" style="padding:3px 8px;">${isFocused ? 'Focused' : 'Focus'}</button>
           </td>
@@ -1408,6 +1614,7 @@ function wireConvTable(tbody) {
 function sortConvs(list) {
   return list.sort((a, b) => {
     switch (state.sort) {
+      case 'cost': return (convCostMap[b[0]]?.cost || 0) - (convCostMap[a[0]]?.cost || 0);
       case 'uncached': return b[6] - a[6];
       case 'cache': return b[7] - a[7];
       case 'output': return b[8] - a[8];
@@ -1448,6 +1655,33 @@ function renderSimpleFace(summary, timelineGrouped, convs) {
       <div class="kpi-top"><span>Model Calls</span><span class="dot" style="background:var(--c4)"></span></div>
       <div class="kpi-val kpi-val-lg tnum">${fmtInt(summary.steps)}</div>
       <div class="kpi-sub tnum">${summary.exactConvs} exact${summary.estConvs > 0 ? ` · ${summary.estConvs} legacy` : ' sessions'}</div>
+    </div>
+  `;
+
+  const costStrip = document.getElementById('simpleCostStrip');
+  const fallbackBadge = summary.hasFallbackPricing
+    ? `<span class="badge badge-warn" title="Includes conservative fallback reference rates for unmapped or legacy models">Incl. fallback rates</span>`
+    : summary.unpricedTokens > 0
+      ? `<span class="badge">${fmtCompact(summary.unpricedTokens)} unpriced</span>`
+      : '';
+  costStrip.innerHTML = `
+    <div class="cost-strip-metrics tnum" title="${esc(PRICING_DISCLAIMER)}">
+      <div class="cost-strip-item">
+        <span class="label-muted">Est. API-equiv. Value</span>
+        <span class="cost-strip-val" style="color:var(--c5);">~${fmtUsd(summary.cost)}</span>
+      </div>
+      <div class="cost-strip-item">
+        <span class="label-muted">Saved by Prompt Caching</span>
+        <span class="cost-strip-val" style="color:var(--c1);">${fmtUsd(summary.cacheSavings)} <span style="font-size:12px;font-weight:500;">(${summary.savingsPct}% off)</span></span>
+      </div>
+      <div class="cost-strip-item hide-sm">
+        <span class="label-muted">Without Cache</span>
+        <span style="font-size:14px;font-weight:600;color:var(--fg-2);">${fmtUsd(summary.costWithoutCache)}</span>
+      </div>
+    </div>
+    <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;">
+      ${fallbackBadge}
+      <button class="btn open-pricing-btn" type="button" style="padding:4px 9px;">Pricing Rates</button>
     </div>
   `;
 
@@ -1532,6 +1766,20 @@ function renderCustomizableFace(summary, timelineGrouped, convs) {
   const parts = [];
   if (w.kpis) {
     parts.push(`<section class="span-full kpi-grid" id="custKpis">${buildKpiCardsHtml(summary)}</section>`);
+  }
+  if (w.cost) {
+    parts.push(`
+      <article class="card" title="${esc(PRICING_DISCLAIMER)}">
+        <div class="card-head">
+          <div>
+            <h2>API Value &amp; Cache Savings</h2>
+            <p>Est. API-equiv. from public token rates</p>
+          </div>
+          <span class="badge">Est. API-equiv.</span>
+        </div>
+        ${buildCostWidgetInnerHtml(summary)}
+      </article>
+    `);
   }
   if (w.timeline) {
     const tType = state.custom.timelineType;
@@ -1661,6 +1909,7 @@ function renderCustomizableFace(summary, timelineGrouped, convs) {
                 <th class="num">Cache Read</th>
                 <th class="num">Output</th>
                 <th class="num">Total</th>
+                <th class="num" title="${esc(PRICING_DISCLAIMER)}">Est. Value</th>
                 <th class="num">Focus</th>
               </tr>
             </thead>
@@ -1813,6 +2062,18 @@ function openDetailModal(c) {
   const hit = totalIn > 0 ? ((cr / totalIn) * 100).toFixed(1) : '0.0';
   const t = isEst ? '~' : '';
   const isFocused = state.conversationId === id;
+  const cc = convCostMap[id] || {
+    cost: 0,
+    cacheSavings: 0,
+    costWithoutCache: 0,
+    uncachedCost: 0,
+    cacheReadCost: 0,
+    outputCost: 0,
+    thinkingCostShare: 0,
+    hasFallback: false,
+    unpricedTokens: 0,
+  };
+  const savePct = cc.costWithoutCache > 0 ? ((cc.cacheSavings / cc.costWithoutCache) * 100).toFixed(1) : '0.0';
 
   document.getElementById('modalBadges').innerHTML = `
     <span class="badge">${sub ? 'Subagent Session' : 'Main Conversation'}</span>
@@ -1835,6 +2096,12 @@ function openDetailModal(c) {
       <div class="modal-box"><div class="label-muted">Cache Read (${hit}%)</div><div style="font-weight:600;margin-top:2px;color:var(--c1);">${t}${fmtInt(cr)}</div></div>
       <div class="modal-box"><div class="label-muted">Output (Think / Visible)</div><div style="font-weight:600;margin-top:2px;color:var(--c3);">${t}${fmtInt(out)} <span class="label-muted" style="font-weight:400;">(${t}${fmtCompact(think)} / ${t}${fmtCompact(Math.max(0, out - think))})</span></div></div>
       <div class="modal-box"><div class="label-muted">Active Dates</div><div style="font-weight:600;margin-top:2px;">${esc(first === last ? first : `${first} → ${last}`)}</div></div>
+    </div>
+    <div class="modal-box tnum" title="${esc(PRICING_DISCLAIMER)}">
+      <div class="flex-between" style="margin-bottom:6px;"><span style="font-weight:600;">Est. API-Equivalent Value &amp; Cache Savings</span><button class="link-btn open-pricing-btn" type="button">View Rates</button></div>
+      <div class="flex-between" style="margin-bottom:6px;"><div><span style="font-size:17px;font-weight:700;color:var(--c5);">~${fmtUsd(cc.cost)}</span> <span class="label-muted">Est. API-equiv.</span></div><div style="color:var(--c1);font-weight:600;">Saved ${fmtUsd(cc.cacheSavings)} (${savePct}%)</div></div>
+      <div class="cost-grid-3"><div>Uncached In<div style="font-weight:600;color:var(--c2);">${fmtUsd(cc.uncachedCost)}</div></div><div>Cache Read<div style="font-weight:600;color:var(--c1);">${fmtUsd(cc.cacheReadCost)}</div></div><div>Output <span class="label-muted">(incl. ${fmtUsd(cc.thinkingCostShare, true)} think)</span><div style="font-weight:600;color:var(--c3);">${fmtUsd(cc.outputCost)}</div></div></div>
+      ${cc.hasFallback ? '<div class="label-muted" style="margin-top:5px;font-size:11px;">Includes conservative fallback reference rates for unmapped/legacy models.</div>' : ''}
     </div>
     <div>
       <div class="label-muted" style="margin-bottom:5px;">Models Used</div>
@@ -1877,15 +2144,50 @@ function openDetailModal(c) {
 
 function exportCsv() {
   const rows = getFilteredConvs(false);
-  const header = ['conversation_id', 'project', 'data_source', 'type', 'first_date', 'last_date', 'model_calls', 'uncached_input', 'cache_read', 'output', 'thinking', 'total', 'models', 'title'];
+  const header = [
+    'conversation_id',
+    'project',
+    'data_source',
+    'type',
+    'first_date',
+    'last_date',
+    'model_calls',
+    'uncached_input',
+    'cache_read',
+    'output',
+    'thinking',
+    'total',
+    'est_api_cost_usd',
+    'est_cache_savings_usd',
+    'models',
+    'title',
+  ];
   const q = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
   const lines = [
     header.join(','),
-    ...rows.map((c) =>
-      [c[0], c[12] || 'No Project / General', c[11] ? 'legacy_pb_estimated' : 'exact', c[2] ? 'subagent' : 'main', c[3], c[4], c[5], c[6], c[7], c[8], c[9], c[6] + c[7] + c[8], c[10].join('; '), c[1]]
+    ...rows.map((c) => {
+      const cc = convCostMap[c[0]] || { cost: 0, cacheSavings: 0 };
+      return [
+        c[0],
+        c[12] || 'No Project / General',
+        c[11] ? 'legacy_pb_estimated' : 'exact',
+        c[2] ? 'subagent' : 'main',
+        c[3],
+        c[4],
+        c[5],
+        c[6],
+        c[7],
+        c[8],
+        c[9],
+        c[6] + c[7] + c[8],
+        cc.cost.toFixed(4),
+        cc.cacheSavings.toFixed(4),
+        c[10].join('; '),
+        c[1],
+      ]
         .map(q)
-        .join(',')
-    ),
+        .join(',');
+    }),
   ];
   const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
   const a = document.createElement('a');
@@ -1893,6 +2195,306 @@ function exportCsv() {
   a.download = `antigravity-token-usage-${new Date().toISOString().slice(0, 10)}.csv`;
   a.click();
   URL.revokeObjectURL(a.href);
+}
+
+// =========================================================================
+// PRICING ASSUMPTIONS & LOCAL RATE OVERRIDES MODAL
+// =========================================================================
+
+function openPricingModal() {
+  const modal = document.getElementById('pricingModal');
+  const body = document.getElementById('pricingModalBody');
+  const observedTotals = {};
+  if (DATA && Array.isArray(DATA.buckets)) {
+    for (let i = 0; i < DATA.buckets.length; i++) {
+      const b = DATA.buckets[i];
+      observedTotals[b[2]] = (observedTotals[b[2]] || 0) + b[3] + b[4] + b[5];
+    }
+  }
+  const observedModels = Object.keys(observedTotals).sort((a, b) => observedTotals[b] - observedTotals[a]);
+  const overrideCount = Object.keys(state.pricing.overrides || {}).length;
+
+  body.innerHTML = `
+    <div class="modal-box" style="border-color:var(--accent);color:var(--fg-2);">
+      <strong>Disclosure:</strong> ${esc(PRICING_DISCLAIMER)} Thinking tokens are already included inside Output tokens in Antigravity logs and are never double-charged. Reference table updated: <span class="mono">${esc(PRICING_UPDATED_AT)}</span>.
+    </div>
+
+    <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;">
+      <label class="toggle-row" style="flex:1;min-width:240px;">
+        <span>Apply conservative fallback rates to unmapped (<span class="mono">model-id-*</span>) &amp; legacy <span class="mono">.pb</span> models</span>
+        <input id="fallbackPricingToggle" type="checkbox" ${state.pricing.includeFallback ? 'checked' : ''} />
+      </label>
+      ${overrideCount > 0 ? `<button id="resetRatesBtn" class="btn">Reset ${overrideCount} Override${overrideCount === 1 ? '' : 's'}</button>` : ''}
+    </div>
+
+    ${observedModels.length ? `
+      <div>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+          <strong>Models in Your Local Logs (Custom $/1M Overrides)</strong>
+          <button id="saveRatesBtn" class="btn btn-primary" style="padding:3px 10px;">Apply Custom Rates</button>
+        </div>
+        <div class="table-wrap">
+          <table class="compact-table">
+            <thead>
+              <tr>
+                <th>Model</th>
+                <th>Matched Tier</th>
+                <th class="num">In $/1M</th>
+                <th class="num">Cache $/1M</th>
+                <th class="num">Out $/1M</th>
+              </tr>
+            </thead>
+            <tbody id="observedRatesTbody" class="tnum">
+              ${observedModels
+                .map((m) => {
+                  const r = resolveModelPricing(m, state.pricing.overrides);
+                  const badge = r.isCustom
+                    ? '<span class="badge badge-accent">Custom</span>'
+                    : r.isFallback
+                      ? '<span class="badge badge-warn">Fallback</span>'
+                      : `<span class="badge">${esc(r.label)}</span>`;
+                  return `
+                    <tr data-rate-model="${esc(m)}" style="cursor:default;">
+                      <td class="mono" style="max-width:190px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(m)}">${esc(prettyModel(m))}</td>
+                      <td>${badge}</td>
+                      <td class="num"><input class="rate-input" type="number" step="0.01" min="0" data-field="in" value="${r.inputPer1M}" aria-label="Input rate for ${esc(m)}" /></td>
+                      <td class="num"><input class="rate-input" type="number" step="0.005" min="0" data-field="cr" value="${r.cacheReadPer1M}" aria-label="Cache read rate for ${esc(m)}" /></td>
+                      <td class="num"><input class="rate-input" type="number" step="0.05" min="0" data-field="out" value="${r.outputPer1M}" aria-label="Output rate for ${esc(m)}" /></td>
+                    </tr>
+                  `;
+                })
+                .join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    ` : ''}
+
+    <div>
+      <div style="font-weight:600;margin-bottom:6px;">Built-In Offline Reference Rates (USD / 1M Tokens)</div>
+      <div class="table-wrap">
+        <table class="compact-table">
+          <thead>
+            <tr>
+              <th>Model Family</th>
+              <th class="num">Input</th>
+              <th class="num">Cache Read</th>
+              <th class="num">Output</th>
+              <th>Note</th>
+            </tr>
+          </thead>
+          <tbody class="tnum">
+            ${[...MODEL_PRICING_RULES, LEGACY_FALLBACK_RATE, UNMAPPED_FALLBACK_RATE]
+              .map(
+                (r) => `
+                <tr style="cursor:default;">
+                  <td><strong>${esc(r.label)}</strong> <span class="label-muted">(${esc(r.family)})</span></td>
+                  <td class="num">$${r.inputPer1M.toFixed(2)}</td>
+                  <td class="num" style="color:var(--c1);">$${r.cacheReadPer1M.toFixed(3)}</td>
+                  <td class="num">$${r.outputPer1M.toFixed(2)}</td>
+                  <td class="label-muted">${esc(r.sourceNote)}</td>
+                </tr>
+              `
+              )
+              .join('')}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  `;
+
+  document.getElementById('fallbackPricingToggle')?.addEventListener('change', (e) => {
+    state.pricing.includeFallback = e.target.checked;
+    rebuildConvCostMap();
+    savePrefs(false);
+    render();
+  });
+
+  document.getElementById('saveRatesBtn')?.addEventListener('click', () => {
+    const next = {};
+    document.querySelectorAll('#observedRatesTbody tr[data-rate-model]').forEach((tr) => {
+      const m = tr.dataset.rateModel;
+      const base = resolveModelPricing(m, null);
+      const vIn = parseFloat(tr.querySelector('input[data-field="in"]')?.value);
+      const vCr = parseFloat(tr.querySelector('input[data-field="cr"]')?.value);
+      const vOut = parseFloat(tr.querySelector('input[data-field="out"]')?.value);
+      if (
+        Number.isFinite(vIn) && vIn >= 0 &&
+        Number.isFinite(vCr) && vCr >= 0 &&
+        Number.isFinite(vOut) && vOut >= 0
+      ) {
+        const changed =
+          Math.abs(vIn - base.inputPer1M) > 1e-6 ||
+          Math.abs(vCr - base.cacheReadPer1M) > 1e-6 ||
+          Math.abs(vOut - base.outputPer1M) > 1e-6;
+        if (changed) {
+          next[m] = { inputPer1M: vIn, cacheReadPer1M: vCr, outputPer1M: vOut };
+        }
+      }
+    });
+    state.pricing.overrides = next;
+    rebuildConvCostMap();
+    savePrefs(false);
+    render();
+    openPricingModal();
+  });
+
+  document.getElementById('resetRatesBtn')?.addEventListener('click', () => {
+    state.pricing.overrides = {};
+    rebuildConvCostMap();
+    savePrefs(false);
+    render();
+    openPricingModal();
+  });
+
+  modal.classList.remove('hidden');
+}
+
+// =========================================================================
+// 1-CLICK SHARE CARD & "ANTIGRAVITY WRAPPED" MODAL (LAZY RENDERED)
+// =========================================================================
+
+function getActiveScopeLabel() {
+  if (state.selectedPeriod) return `Period ${state.selectedPeriod}`;
+  if (state.range === '7d') return 'Last 7 Days';
+  if (state.range === '30d') return 'Last 30 Days';
+  if (state.range === '2026-H2') return "Jun–Dec '26";
+  if (state.range === 'legacy') return 'Legacy Period';
+  return 'All Time';
+}
+
+function setShareStatus(msg, isWarn = false) {
+  const el = document.getElementById('shareStatusMsg');
+  if (!el) return;
+  if (!msg) {
+    el.classList.add('hidden');
+    el.textContent = '';
+    return;
+  }
+  el.style.borderColor = isWarn ? 'var(--warning)' : 'var(--success)';
+  el.textContent = msg;
+  el.classList.remove('hidden');
+}
+
+function syncShareModalControls() {
+  document.querySelectorAll('#shareModeSeg [data-share-mode]').forEach((b) => {
+    b.classList.toggle('active', b.dataset.shareMode === state.share.mode);
+  });
+  document.querySelectorAll('#shareThemeSeg [data-share-theme]').forEach((b) => {
+    b.classList.toggle('active', b.dataset.shareTheme === state.share.theme);
+  });
+  document.querySelectorAll('#shareAspectSeg [data-share-aspect]').forEach((b) => {
+    b.classList.toggle('active', b.dataset.shareAspect === state.share.aspect);
+  });
+  const yearSel = document.getElementById('shareYearSelect');
+  if (yearSel) {
+    yearSel.classList.toggle('hidden', state.share.mode !== 'wrapped');
+    if (state.share.year) yearSel.value = state.share.year;
+  }
+  const priv = document.getElementById('sharePrivacyToggle');
+  if (priv) priv.checked = state.share.privacyMode;
+  const cost = document.getElementById('shareCostToggle');
+  if (cost) cost.checked = state.share.showCost;
+  const handleInp = document.getElementById('shareHandleInput');
+  if (handleInp && handleInp.value !== state.share.handle) {
+    handleInp.value = state.share.handle;
+  }
+}
+
+function updateSharePreview() {
+  if (!DATA) return;
+  syncShareModalControls();
+
+  const buckets = state.share.mode === 'wrapped' ? DATA.buckets : getFilteredBuckets();
+  const stats = computeShareStats(DATA, buckets, {
+    mode: state.share.mode,
+    year: state.share.year,
+    scopeLabel: getActiveScopeLabel(),
+    includeLegacy: state.includeLegacy,
+    pricingOverrides: state.pricing.overrides,
+    includeFallbackPricing: state.pricing.includeFallback,
+  });
+  lastShareStats = stats;
+
+  const img = document.getElementById('sharePreviewImg');
+  const empty = document.getElementById('shareEmptyState');
+  const hint = document.getElementById('sharePreviewHint');
+  const dlBtn = document.getElementById('shareDownloadBtn');
+  const cpImgBtn = document.getElementById('shareCopyImgBtn');
+  const cpTxtBtn = document.getElementById('shareCopyTextBtn');
+
+  if (stats.isEmpty) {
+    lastShareCanvas = null;
+    img.classList.add('hidden');
+    hint.classList.add('hidden');
+    empty.classList.remove('hidden');
+    dlBtn.disabled = true;
+    cpImgBtn.disabled = true;
+    cpTxtBtn.disabled = true;
+    return;
+  }
+
+  empty.classList.add('hidden');
+  img.classList.remove('hidden');
+  hint.classList.remove('hidden');
+  dlBtn.disabled = false;
+  cpImgBtn.disabled = false;
+  cpTxtBtn.disabled = false;
+
+  const canvas = renderShareCardCanvas(stats, {
+    theme: state.share.theme,
+    aspect: state.share.aspect,
+    privacyMode: state.share.privacyMode,
+    showCost: state.share.showCost,
+    handle: state.share.handle,
+  });
+  lastShareCanvas = canvas;
+  img.src = canvas.toDataURL('image/png');
+}
+
+function openShareModal() {
+  if (!DATA) return;
+  setShareStatus('');
+  const years = getAvailableYears(DATA);
+  const yearSel = document.getElementById('shareYearSelect');
+  if (yearSel) {
+    const list = years.length ? years : [new Date().toISOString().slice(0, 4)];
+    yearSel.innerHTML = list.map((y) => `<option value="${esc(y)}">${esc(y)}</option>`).join('');
+    if (!state.share.year || !list.includes(state.share.year)) {
+      state.share.year = list[0];
+    }
+    yearSel.value = state.share.year;
+  }
+  document.getElementById('shareModal').classList.remove('hidden');
+  updateSharePreview();
+}
+
+function canvasToPngBlob(canvas) {
+  return new Promise((resolve, reject) => {
+    if (!canvas) return reject(new Error('No rendered card available'));
+    canvas.toBlob((blob) => {
+      if (blob) resolve(blob);
+      else reject(new Error('Could not encode PNG'));
+    }, 'image/png');
+  });
+}
+
+function fallbackCopyText(text) {
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.setAttribute('readonly', '');
+  ta.style.position = 'fixed';
+  ta.style.top = '-9999px';
+  document.body.appendChild(ta);
+  ta.select();
+  let ok = false;
+  try {
+    ok = document.execCommand('copy');
+  } catch {
+    ok = false;
+  }
+  document.body.removeChild(ta);
+  return ok;
 }
 
 function render() {
@@ -2129,11 +2731,153 @@ function initStaticControls(app) {
     renderDetailedConversations();
   });
   document.getElementById('exportCsvBtn').addEventListener('click', exportCsv);
+  document.getElementById('shareCardBtn').addEventListener('click', openShareModal);
 
+  // Global delegated trigger for Pricing Table & Assumptions modal
+  document.addEventListener('click', (e) => {
+    if (e.target.closest('.open-pricing-btn')) {
+      e.stopPropagation();
+      openPricingModal();
+    }
+  });
+
+  // Modals: Detail, Share Card, and Pricing
   const modal = document.getElementById('detailModal');
   document.getElementById('closeModalBtn').addEventListener('click', () => modal.classList.add('hidden'));
   modal.addEventListener('click', (e) => {
     if (e.target === modal) modal.classList.add('hidden');
+  });
+
+  const shareModal = document.getElementById('shareModal');
+  document.getElementById('closeShareModalBtn').addEventListener('click', () => shareModal.classList.add('hidden'));
+  shareModal.addEventListener('click', (e) => {
+    if (e.target === shareModal) shareModal.classList.add('hidden');
+  });
+
+  const pricingModal = document.getElementById('pricingModal');
+  document.getElementById('closePricingModalBtn').addEventListener('click', () => pricingModal.classList.add('hidden'));
+  pricingModal.addEventListener('click', (e) => {
+    if (e.target === pricingModal) pricingModal.classList.add('hidden');
+  });
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      if (!pricingModal.classList.contains('hidden')) pricingModal.classList.add('hidden');
+      else if (!shareModal.classList.contains('hidden')) shareModal.classList.add('hidden');
+      else if (!modal.classList.contains('hidden')) modal.classList.add('hidden');
+    }
+  });
+
+  // Share Card Modal controls
+  document.getElementById('shareModeSeg').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-share-mode]');
+    if (!b || b.dataset.shareMode === state.share.mode) return;
+    state.share.mode = b.dataset.shareMode;
+    setShareStatus('');
+    updateSharePreview();
+  });
+  document.getElementById('shareYearSelect').addEventListener('change', (e) => {
+    state.share.year = e.target.value;
+    setShareStatus('');
+    updateSharePreview();
+  });
+  document.getElementById('shareThemeSeg').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-share-theme]');
+    if (!b || b.dataset.shareTheme === state.share.theme) return;
+    state.share.theme = b.dataset.shareTheme;
+    savePrefs(false);
+    setShareStatus('');
+    updateSharePreview();
+  });
+  document.getElementById('shareAspectSeg').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-share-aspect]');
+    if (!b || b.dataset.shareAspect === state.share.aspect) return;
+    state.share.aspect = b.dataset.shareAspect;
+    savePrefs(false);
+    setShareStatus('');
+    updateSharePreview();
+  });
+  document.getElementById('sharePrivacyToggle').addEventListener('change', (e) => {
+    state.share.privacyMode = e.target.checked;
+    setShareStatus('');
+    updateSharePreview();
+  });
+  document.getElementById('shareCostToggle').addEventListener('change', (e) => {
+    state.share.showCost = e.target.checked;
+    setShareStatus('');
+    updateSharePreview();
+  });
+  document.getElementById('shareHandleInput').addEventListener('input', (e) => {
+    state.share.handle = String(e.target.value || '').slice(0, 36);
+    clearTimeout(shareHandleTimer);
+    shareHandleTimer = setTimeout(() => {
+      savePrefs(false);
+      updateSharePreview();
+    }, 80);
+  });
+
+  document.getElementById('shareDownloadBtn').addEventListener('click', async () => {
+    if (!lastShareCanvas || !lastShareStats || lastShareStats.isEmpty) return;
+    const filename =
+      state.share.mode === 'wrapped'
+        ? `antigravity-wrapped-${state.share.year || '2026'}.png`
+        : `antigravity-token-usage-${(state.selectedPeriod || state.range || 'all').replace(/[^a-z0-9_-]/gi, '-')}.png`;
+    try {
+      const blob = await canvasToPngBlob(lastShareCanvas);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setShareStatus(`Downloaded ${filename}`);
+    } catch {
+      const a = document.createElement('a');
+      a.href = lastShareCanvas.toDataURL('image/png');
+      a.download = filename;
+      a.click();
+      setShareStatus(`Downloaded ${filename}`);
+    }
+  });
+
+  document.getElementById('shareCopyImgBtn').addEventListener('click', async () => {
+    if (!lastShareCanvas || !lastShareStats || lastShareStats.isEmpty) return;
+    try {
+      if (!navigator.clipboard || typeof navigator.clipboard.write !== 'function' || typeof ClipboardItem === 'undefined') {
+        throw new Error('Clipboard image API unavailable');
+      }
+      const blob = await canvasToPngBlob(lastShareCanvas);
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+      setShareStatus('PNG image copied to clipboard! Paste directly into X, Discord, Reddit, or Slack.');
+    } catch {
+      setShareStatus(
+        'Clipboard image blocked by host — use Download PNG or right-click the preview image to copy.',
+        true
+      );
+    }
+  });
+
+  document.getElementById('shareCopyTextBtn').addEventListener('click', async () => {
+    if (!lastShareStats || lastShareStats.isEmpty) return;
+    const post = buildShareTextPost(lastShareStats, {
+      privacyMode: state.share.privacyMode,
+      showCost: state.share.showCost,
+      handle: state.share.handle,
+    });
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(post);
+        setShareStatus('Summary text post copied to clipboard!');
+        return;
+      }
+      throw new Error('writeText unavailable');
+    } catch {
+      if (fallbackCopyText(post)) {
+        setShareStatus('Summary text post copied to clipboard!');
+      } else {
+        setShareStatus('Clipboard text blocked by host — please allow clipboard access or use Download PNG.', true);
+      }
+    }
   });
 
   // Live Refresh MCP tool
@@ -2317,7 +3061,7 @@ function initStaticControls(app) {
         const pendingVer = info.pendingVersion || info.diskVersion || info.latestVersion || 'latest';
         triggerAutoReloadFn({
           targetVersion: pendingVer,
-          currentVersion: info.currentVersion || '1.3.1',
+          currentVersion: info.currentVersion || '1.4.0',
           titleHtml: `<strong style="color:var(--accent);">Update v${esc(pendingVer)} is already installed</strong> <span class="label-muted">(running v${esc(info.currentVersion)})</span>`,
           releaseUrl: relUrl,
         });
@@ -2352,7 +3096,7 @@ function initStaticControls(app) {
             document.getElementById('versionBadge').textContent = `v${ver}`;
             triggerAutoReloadFn({
               targetVersion: ver,
-              currentVersion: info.currentVersion || '1.3.1',
+              currentVersion: info.currentVersion || '1.4.0',
               titleHtml: `<strong style="color:var(--success);">Updated to v${esc(ver)}!</strong> <span class="label-muted">(via ${esc(up.method || 'auto')})</span>`,
               releaseUrl: relUrl,
             });
@@ -2367,7 +3111,7 @@ function initStaticControls(app) {
       } else {
         banner.style.borderColor = 'var(--success)';
         banner.innerHTML = `
-          <div><strong style="color:var(--success);">Up to date</strong> <span class="label-muted">(v${esc(info.currentVersion || '1.3.1')} is the latest release)</span></div>
+          <div><strong style="color:var(--success);">Up to date</strong> <span class="label-muted">(v${esc(info.currentVersion || '1.4.0')} is the latest release)</span></div>
           <div style="display:flex;gap:6px;align-items:center;">
             <button id="openRelBtn" class="btn">Releases</button>
             <button id="closeBannerBtn" class="btn">&times;</button>
@@ -2430,7 +3174,7 @@ function setLoadingState(message, isError = false) {
 }
 
 // Connect via MCP Apps SDK
-const app = new App({ name: 'Token Usage', version: '1.3.1' }, {});
+const app = new App({ name: 'Token Usage', version: '1.4.0' }, {});
 initStaticControls(app);
 
 app.ontoolinput = () => {
