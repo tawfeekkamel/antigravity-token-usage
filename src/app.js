@@ -907,6 +907,11 @@ app.onhostcontextchanged = (ctx) => {
 };
 
 async function boot() {
+  window.addEventListener('error', (ev) => {
+    if (!DATA) {
+      document.getElementById('loadingBox').textContent = `UI error: ${ev.message}`;
+    }
+  });
   try {
     await app.connect();
     const ctx = app.getHostContext();
@@ -919,6 +924,19 @@ async function boot() {
     const caps = app.getHostCapabilities();
     if (!caps?.serverTools) {
       document.getElementById('refreshBtn').classList.add('hidden');
+    } else {
+      // Safety net: if the host didn't replay ontoolresult within 1.5s, pull data directly
+      setTimeout(async () => {
+        if (DATA) return;
+        try {
+          const res = await app.callServerTool({ name: 'refresh_token_usage', arguments: {} });
+          if (res?.structuredContent) applyData(res.structuredContent);
+        } catch (err) {
+          if (!DATA) {
+            document.getElementById('loadingBox').textContent = `Could not load usage data: ${err?.message || err}`;
+          }
+        }
+      }, 1500);
     }
   } catch (err) {
     document.getElementById('loadingBox').textContent = `Could not connect to MCP host: ${err?.message || err}`;

@@ -19,7 +19,13 @@ const uiRes = await esbuild.build({
 
 const uiJs = uiRes.outputFiles[0].text.replace(/<\/script/gi, '<\\/script');
 const template = fs.readFileSync(path.join(__dirname, 'src', 'template.html'), 'utf8');
-const html = template.replace('/*__APP_BUNDLE__*/', uiJs);
+const html = template.replace('/*__APP_BUNDLE__*/', () => uiJs);
+
+// Verify the embedded script parses cleanly
+const sIdx = html.indexOf('<script>');
+const eIdx = html.lastIndexOf('</script>');
+new Function(html.slice(sIdx + 8, eIdx));
+
 const htmlOut = path.join(distDir, 'app.html');
 fs.writeFileSync(htmlOut, html, 'utf8');
 console.log(`Built ${htmlOut} (${(html.length / 1024).toFixed(1)} KB)`);
