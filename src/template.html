@@ -500,7 +500,7 @@
       <div>
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
           <h1>Token Usage Dashboard</h1>
-          <span id="versionBadge" class="badge mono">v1.0.1</span>
+          <span id="versionBadge" class="badge mono">v1.1.0</span>
         </div>
         <p id="subtitle" class="subtitle">Connecting to local Token Usage server...</p>
       </div>
@@ -526,8 +526,12 @@
             <div id="sessionPills" style="display:inline-flex;gap:4px;"></div>
           </div>
           <div class="control-group">
+            <label for="projectSelect" class="label-muted">Project:</label>
+            <select id="projectSelect" style="max-width:210px;"><option value="all">All Projects</option></select>
+          </div>
+          <div class="control-group">
             <label for="modelSelect" class="label-muted">Model:</label>
-            <select id="modelSelect"><option value="all">All Models</option></select>
+            <select id="modelSelect" style="max-width:210px;"><option value="all">All Models</option></select>
           </div>
           <label class="check-pill">
             <input id="legacyToggle" type="checkbox" checked />
@@ -536,6 +540,10 @@
           <span id="activePeriodChip" class="chip hidden">
             <span id="activePeriodLabel"></span>
             <button id="clearPeriodBtn" title="Clear period">&times;</button>
+          </span>
+          <span id="activeConvChip" class="chip hidden">
+            <span id="activeConvLabel" style="max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"></span>
+            <button id="clearConvBtn" title="Clear conversation filter">&times;</button>
           </span>
         </div>
       </section>
@@ -572,6 +580,21 @@
         </div>
       </section>
 
+      <!-- Projects -->
+      <section class="card">
+        <div class="card-head">
+          <div>
+            <h2>Usage by Project</h2>
+            <p>Ranked by total tokens — click any project to filter the dashboard</p>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;">
+            <span id="projectCountBadge" class="label-muted tnum"></span>
+            <button id="toggleAllProjectsBtn" class="btn hidden" style="padding:3px 9px;">Show All</button>
+          </div>
+        </div>
+        <div id="projectBreakdown" class="model-list"></div>
+      </section>
+
       <!-- Models -->
       <section class="card">
         <div class="card-head">
@@ -592,7 +615,7 @@
             <p id="convCountSubtitle"></p>
           </div>
           <div style="display:flex;flex-wrap:wrap;gap:8px;">
-            <input id="searchInput" type="search" placeholder="Search title or ID..." style="width:200px;" />
+            <input id="searchInput" type="search" placeholder="Search title, project, or ID..." style="width:220px;" />
             <select id="sortSelect">
               <option value="total">Sort: Total Tokens</option>
               <option value="uncached">Sort: Uncached Input</option>
@@ -609,12 +632,14 @@
             <thead>
               <tr>
                 <th>Conversation</th>
+                <th>Project</th>
                 <th>Last Active</th>
                 <th class="num">Calls</th>
                 <th class="num">Uncached In</th>
                 <th class="num">Cache Read</th>
                 <th class="num">Output</th>
                 <th class="num">Total</th>
+                <th class="num">Focus</th>
               </tr>
             </thead>
             <tbody id="convTableBody"></tbody>

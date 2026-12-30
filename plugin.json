@@ -1,8 +1,8 @@
 {
   "name": "token-usage",
   "displayName": "Token Usage",
-  "version": "1.0.1",
-  "description": "Local, read-only Antigravity token usage dashboard scanning your chat databases, transcripts, and legacy summaries with model, caching, and thinking-token breakdowns.",
+  "version": "1.1.0",
+  "description": "Local, read-only Antigravity token usage dashboard scanning your chat databases, transcripts, and legacy summaries with project, conversation, model, caching, and thinking-token breakdowns.",
   "author": {
     "name": "tawfeekkamel",
     "url": "https://github.com/tawfeekkamel"
@@ -12,7 +12,7 @@
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "Open my Token Usage dashboard",
-    "How many tokens have I used in the last 7 days?",
-    "Which model and conversations used the most tokens?"
+    "Which project used the most tokens?",
+    "How many tokens have I used in the last 7 days?"
   ]
 }

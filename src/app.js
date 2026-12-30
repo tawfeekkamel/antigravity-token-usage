@@ -5,17 +5,21 @@ import {
 } from '@modelcontextprotocol/ext-apps';
 
 let DATA = null;
+let convById = {};
 
 const state = {
   range: 'all',
   session: 'all',
+  project: 'all',
   model: 'all',
+  conversationId: null,
   includeLegacy: true,
   selectedPeriod: null,
   granularity: 'month',
   chartMode: 'all',
   search: '',
   sort: 'total',
+  showAllProjects: false,
   showAllConvs: false,
 };
 
@@ -36,7 +40,7 @@ const esc = (s) =>
     "'": '&#39;',
   }[c]));
 
-const MODEL_COLORS = ['var(--c1)', 'var(--c2)', 'var(--c3)', 'var(--c4)', 'var(--c5)', 'var(--c6)'];
+const SERIES_COLORS = ['var(--c1)', 'var(--c2)', 'var(--c3)', 'var(--c4)', 'var(--c5)', 'var(--c6)'];
 
 const prettyModel = (m) => {
   if (m === 'legacy-pb-estimated') return 'Legacy .pb (Estimated from UI steps)';
@@ -70,29 +74,54 @@ function matchesPeriod(day) {
   return Boolean(day && day.startsWith(state.selectedPeriod));
 }
 
-function getFilteredBuckets(ignorePeriod = false, ignoreModel = false) {
+function matchesConvFocus(c) {
+  if (!state.conversationId) return true;
+  const target = state.conversationId.toLowerCase();
+  const id = (c[0] || '').toLowerCase();
+  const parentId = (c[13] || '').toLowerCase();
+  return id === target || parentId === target;
+}
+
+// Bucket tuple: [0:convIdx, 1:day, 2:model, 3:in, 4:cr, 5:out, 6:think, 7:steps]
+// Conv tuple:   [0:id, 1:title, 2:sub, 3:first, 4:last, 5:steps, 6:in, 7:cr, 8:out, 9:think, 10:models, 11:isEst, 12:project, 13:parentId, 14?:uiSteps]
+function getFilteredBuckets(opts = {}) {
+  const { ignorePeriod = false, ignoreModel = false, ignoreProject = false, ignoreConv = false } = opts;
   if (!DATA) return [];
+  const projTarget = state.project !== 'all' ? state.project.toLowerCase() : null;
+
   return DATA.buckets.filter((b) => {
-    const [day, model, sub, , , , , , isEst] = b;
+    const [convIdx, day, model] = b;
+    const c = DATA.convs[convIdx];
+    if (!c) return false;
+    const sub = c[2];
+    const isEst = c[11];
+    const proj = c[12] || 'No Project / General';
+
     if (!state.includeLegacy && isEst === 1) return false;
     if (!dayInRange(day)) return false;
     if (!ignorePeriod && !matchesPeriod(day)) return false;
     if (state.session === 'main' && sub === 1) return false;
     if (state.session === 'sub' && sub === 0) return false;
+    if (!ignoreProject && projTarget && proj.toLowerCase() !== projTarget) return false;
     if (!ignoreModel && state.model !== 'all' && model !== state.model) return false;
+    if (!ignoreConv && !matchesConvFocus(c)) return false;
     return true;
   });
 }
 
-function getFilteredConvs() {
+function getFilteredConvs(ignoreConv = false) {
   if (!DATA) return [];
   const q = state.search.trim().toLowerCase();
+  const projTarget = state.project !== 'all' ? state.project.toLowerCase() : null;
+
   return DATA.convs.filter((c) => {
-    const [id, title, sub, first, last, , , , , , models, isEst] = c;
+    const [id, title, sub, first, last, , , , , , models, isEst, proj] = c;
     if (!state.includeLegacy && isEst === 1) return false;
     if (state.session === 'main' && sub === 1) return false;
     if (state.session === 'sub' && sub === 0) return false;
+    if (projTarget && (proj || 'No Project / General').toLowerCase() !== projTarget) return false;
     if (state.model !== 'all' && !models.includes(state.model)) return false;
+    if (!ignoreConv && !matchesConvFocus(c)) return false;
     if (state.selectedPeriod) {
       const p = state.selectedPeriod;
       if (p.length === 7) {
@@ -105,7 +134,14 @@ function getFilteredConvs() {
     } else if (state.range !== 'all') {
       if (!dayInRange(last) && !dayInRange(first)) return false;
     }
-    if (q && !title.toLowerCase().includes(q) && !id.toLowerCase().includes(q)) return false;
+    if (
+      q &&
+      !title.toLowerCase().includes(q) &&
+      !id.toLowerCase().includes(q) &&
+      !(proj || '').toLowerCase().includes(q)
+    ) {
+      return false;
+    }
     return true;
   });
 }
@@ -113,24 +149,45 @@ function getFilteredConvs() {
 function applyData(payload) {
   if (!payload || !Array.isArray(payload.buckets)) return;
   DATA = payload;
+  convById = Object.fromEntries(DATA.convs.map((c) => [c[0], c]));
 
   if (payload.initialFilters) {
     state.range = payload.initialFilters.range || 'all';
     state.includeLegacy = payload.initialFilters.includeLegacy !== false;
     state.session = payload.initialFilters.sessionType || 'all';
     state.model = payload.initialFilters.model || 'all';
+    state.project = payload.initialFilters.project || 'all';
+    state.conversationId = payload.initialFilters.conversationId || null;
     state.granularity = state.range === '7d' || state.range === '30d' ? 'day' : 'month';
   }
 
-  allDays = [...new Set(DATA.buckets.map((b) => b[0]).filter((d) => d && d !== 'unknown'))].sort();
+  allDays = [...new Set(DATA.buckets.map((b) => b[1]).filter((d) => d && d !== 'unknown'))].sort();
   maxDay = allDays[allDays.length - 1] || new Date().toISOString().slice(0, 10);
   minDay = allDays[0] || '';
+
+  // Populate project dropdown sorted by total tokens
+  const ps = document.getElementById('projectSelect');
+  const projTotals = {};
+  for (const c of DATA.convs) {
+    const p = c[12] || 'No Project / General';
+    projTotals[p] = (projTotals[p] || 0) + c[6] + c[7] + c[8];
+  }
+  const sortedProjs = Object.keys(projTotals).sort((a, b) => projTotals[b] - projTotals[a]);
+  ps.innerHTML =
+    '<option value="all">All Projects</option>' +
+    sortedProjs.map((p) => `<option value="${esc(p)}">${esc(p)} (${fmtCompact(projTotals[p])})</option>`).join('');
+
+  // Match initial project case-insensitively if passed by model
+  if (state.project !== 'all') {
+    const match = sortedProjs.find((p) => p.toLowerCase() === state.project.toLowerCase());
+    if (match) state.project = match;
+  }
 
   // Populate model dropdown
   const ms = document.getElementById('modelSelect');
   const modelTotals = {};
   for (const b of DATA.buckets) {
-    modelTotals[b[1]] = (modelTotals[b[1]] || 0) + b[3] + b[4] + b[5];
+    modelTotals[b[2]] = (modelTotals[b[2]] || 0) + b[3] + b[4] + b[5];
   }
   const sortedModels = Object.keys(modelTotals).sort((a, b) => modelTotals[b] - modelTotals[a]);
   ms.innerHTML =
@@ -146,7 +203,7 @@ function applyData(payload) {
   }
 
   document.getElementById('subtitle').textContent =
-    `${minDay} to ${maxDay} · ${DATA.meta.exactSessions} exact sessions (${fmtInt(DATA.meta.uniqueExactCalls)} deduplicated calls) + ${DATA.meta.legacyPbSessions} legacy .pb chats`;
+    `${minDay} to ${maxDay} · ${DATA.meta.projectCount || sortedProjs.length} projects · ${DATA.meta.exactSessions} exact sessions (${fmtInt(DATA.meta.uniqueExactCalls)} deduplicated calls) + ${DATA.meta.legacyPbSessions} legacy .pb chats`;
 
   const fallbackNote = DATA.meta.transcriptFallbackSessions > 0
     ? ` (${DATA.meta.transcriptFallbackSessions} via transcript.jsonl fallback)`
@@ -174,12 +231,15 @@ function updateControlStyles() {
   document.querySelectorAll('.mode-pill').forEach((el) => {
     el.classList.toggle('active', el.dataset.mode === state.chartMode);
   });
+  document.getElementById('projectSelect').value = state.project;
   document.getElementById('modelSelect').value = state.model;
 
   const hasFilter =
     state.range !== 'all' ||
     state.session !== 'all' ||
+    state.project !== 'all' ||
     state.model !== 'all' ||
+    state.conversationId !== null ||
     state.selectedPeriod !== null ||
     !state.includeLegacy;
   document.getElementById('resetBtn').classList.toggle('hidden', !hasFilter);
@@ -191,13 +251,24 @@ function updateControlStyles() {
   } else {
     chip.classList.add('hidden');
   }
+
+  const cChip = document.getElementById('activeConvChip');
+  if (state.conversationId) {
+    const c = convById[state.conversationId];
+    cChip.classList.remove('hidden');
+    document.getElementById('activeConvLabel').textContent =
+      `Chat: ${c ? c[1] : state.conversationId.slice(0, 8)}`;
+  } else {
+    cChip.classList.add('hidden');
+  }
 }
 
 function renderKPIs(buckets, convs) {
   let inp = 0, cr = 0, out = 0, think = 0, steps = 0, exactTot = 0, estTot = 0;
   for (const b of buckets) {
+    const c = DATA.convs[b[0]];
     inp += b[3]; cr += b[4]; out += b[5]; think += b[6]; steps += b[7];
-    if (b[8] === 1) estTot += b[3] + b[4] + b[5];
+    if (c && c[11] === 1) estTot += b[3] + b[4] + b[5];
     else exactTot += b[3] + b[4] + b[5];
   }
   const totalIn = inp + cr;
@@ -271,7 +342,8 @@ function renderTimeline(buckets) {
 
   const map = {};
   for (const b of buckets) {
-    const d = b[0];
+    const c = DATA.convs[b[0]];
+    const d = b[1];
     if (!d || d === 'unknown') continue;
     const key = isMonthly ? d.slice(0, 7) : d;
     if (!map[key]) map[key] = { key, inp: 0, cr: 0, out: 0, think: 0, steps: 0, exactTot: 0, estTot: 0 };
@@ -281,7 +353,7 @@ function renderTimeline(buckets) {
     map[key].out += b[5];
     map[key].think += b[6];
     map[key].steps += b[7];
-    if (b[8] === 1) map[key].estTot += tot;
+    if (c && c[11] === 1) map[key].estTot += tot;
     else map[key].exactTot += tot;
   }
 
@@ -468,15 +540,16 @@ function moveTooltip(e) {
 
 function renderComposition(buckets) {
   let inp = 0, cr = 0, out = 0, think = 0, mainTok = 0, subTok = 0, exactTot = 0, estTot = 0;
-  const monthTotals = {};
+  const projTotals = {};
   for (const b of buckets) {
+    const c = DATA.convs[b[0]];
     const tot = b[3] + b[4] + b[5];
     inp += b[3]; cr += b[4]; out += b[5]; think += b[6];
-    if (b[2] === 1) subTok += tot; else mainTok += tot;
-    if (b[8] === 1) estTot += tot; else exactTot += tot;
-    if (b[0] && b[0] !== 'unknown') {
-      const m = b[0].slice(0, 7);
-      monthTotals[m] = (monthTotals[m] || 0) + tot;
+    if (c && c[2] === 1) subTok += tot; else mainTok += tot;
+    if (c && c[11] === 1) estTot += tot; else exactTot += tot;
+    if (c) {
+      const p = c[12] || 'No Project / General';
+      projTotals[p] = (projTotals[p] || 0) + tot;
     }
   }
   const total = inp + cr + out;
@@ -511,7 +584,7 @@ function renderComposition(buckets) {
 
   const mainPct = total > 0 ? ((mainTok / total) * 100).toFixed(1) : '0.0';
   const subPct = total > 0 ? ((subTok / total) * 100).toFixed(1) : '0.0';
-  const peak = Object.entries(monthTotals).sort((a, b) => b[1] - a[1])[0];
+  const topProj = Object.entries(projTotals).sort((a, b) => b[1] - a[1])[0];
 
   document.getElementById('compositionStats').innerHTML = `
     <div>
@@ -529,8 +602,8 @@ function renderComposition(buckets) {
       </div>
     </div>
     <div class="stat-row">
-      <span class="label-muted">Peak Month</span>
-      <span class="tnum" style="font-weight:500;">${peak ? `${peak[0]} (${fmtCompact(peak[1])})` : '—'}</span>
+      <span class="label-muted">Top Project</span>
+      <span class="tnum" style="font-weight:500;max-width:62%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${topProj ? `${esc(topProj[0])} (${fmtCompact(topProj[1])})` : '—'}</span>
     </div>
     <div class="stat-row">
       <span class="label-muted">Exact vs Legacy Est.</span>
@@ -543,13 +616,111 @@ function renderComposition(buckets) {
   `;
 }
 
+function renderProjectBreakdown() {
+  const scoped = getFilteredBuckets({ ignoreProject: true, ignoreConv: true });
+  const map = {};
+  let grand = 0;
+
+  for (const b of scoped) {
+    const c = DATA.convs[b[0]];
+    if (!c) continue;
+    const p = c[12] || 'No Project / General';
+    if (!map[p]) {
+      map[p] = { project: p, inp: 0, cr: 0, out: 0, steps: 0, total: 0, mainIds: new Set(), subIds: new Set(), exactTot: 0, estTot: 0 };
+    }
+    const tot = b[3] + b[4] + b[5];
+    map[p].inp += b[3];
+    map[p].cr += b[4];
+    map[p].out += b[5];
+    map[p].steps += b[7];
+    map[p].total += tot;
+    if (c[2] === 1) map[p].subIds.add(c[0]);
+    else map[p].mainIds.add(c[0]);
+    if (c[11] === 1) map[p].estTot += tot;
+    else map[p].exactTot += tot;
+    grand += tot;
+  }
+
+  const allRows = Object.values(map).sort((a, b) => b.total - a.total);
+  document.getElementById('projectCountBadge').textContent = `${allRows.length} projects`;
+
+  const toggleBtn = document.getElementById('toggleAllProjectsBtn');
+  if (allRows.length > 10) {
+    toggleBtn.classList.remove('hidden');
+    toggleBtn.textContent = state.showAllProjects ? 'Show Top 10' : `Show All (${allRows.length})`;
+  } else {
+    toggleBtn.classList.add('hidden');
+  }
+
+  const rows = state.showAllProjects ? allRows : allRows.slice(0, 10);
+  const container = document.getElementById('projectBreakdown');
+  if (rows.length === 0) {
+    container.innerHTML = '<div class="empty-state">No project usage in this filter window.</div>';
+    return;
+  }
+
+  const maxTotal = rows[0].total || 1;
+  container.innerHTML = rows
+    .map((r, idx) => {
+      const sel = state.project !== 'all' && state.project.toLowerCase() === r.project.toLowerCase();
+      const dim = state.project !== 'all' && !sel;
+      const pct = grand > 0 ? ((r.total / grand) * 100).toFixed(1) : '0.0';
+      const hit = r.inp + r.cr > 0 ? ((r.cr / (r.inp + r.cr)) * 100).toFixed(0) : '0';
+      const wCr = (r.cr / maxTotal) * 100;
+      const wIn = (r.inp / maxTotal) * 100;
+      const wOut = (r.out / maxTotal) * 100;
+      const dot = SERIES_COLORS[idx % SERIES_COLORS.length];
+      const sessLbl = r.subIds.size > 0
+        ? `${r.mainIds.size} chats · ${r.subIds.size} sub`
+        : `${r.mainIds.size} chats`;
+      const estOnly = r.estTot > 0 && r.exactTot === 0;
+
+      return `
+        <div class="model-row ${sel ? 'selected' : ''} ${dim ? 'dimmed' : ''}" data-project="${esc(r.project)}">
+          <div class="model-row-top">
+            <span class="model-name">
+              <span class="label-muted tnum" style="min-width:22px;">#${idx + 1}</span>
+              <span class="dot" style="background:${dot}"></span>
+              <span>${esc(r.project)}</span>
+              ${estOnly ? '<span class="badge badge-warn">Est.</span>' : ''}
+              <span class="label-muted tnum">(${sessLbl} · ${fmtInt(r.steps)} calls)</span>
+            </span>
+            <span class="model-nums tnum">
+              <span class="hide-sm">In: ${fmtCompact(r.inp)}</span>
+              <span class="hide-sm">Cache: ${fmtCompact(r.cr)} (${hit}%)</span>
+              <span class="hide-sm">Out: ${fmtCompact(r.out)}</span>
+              <span style="color:var(--fg-1);font-weight:600;">${estOnly ? '~' : ''}${fmtCompact(r.total)} <span class="label-muted" style="font-weight:400;">(${pct}%)</span></span>
+            </span>
+          </div>
+          <div class="model-bar" style="${estOnly ? 'opacity:0.7;' : ''}">
+            <div style="width:${wCr}%;background:var(--c1)"></div>
+            <div style="width:${wIn}%;background:var(--c2)"></div>
+            <div style="width:${wOut}%;background:var(--c3)"></div>
+          </div>
+        </div>
+      `;
+    })
+    .join('');
+
+  container.querySelectorAll('.model-row').forEach((row) => {
+    row.addEventListener('click', () => {
+      const p = row.dataset.project;
+      state.project = state.project === p ? 'all' : p;
+      state.conversationId = null;
+      state.showAllConvs = false;
+      render();
+    });
+  });
+}
+
 function renderModelBreakdown() {
-  const scoped = getFilteredBuckets(false, true);
+  const scoped = getFilteredBuckets({ ignoreModel: true });
   const map = {};
   let grand = 0;
   for (const b of scoped) {
-    const m = b[1];
-    if (!map[m]) map[m] = { model: m, inp: 0, cr: 0, out: 0, steps: 0, total: 0, isEst: b[8] };
+    const c = DATA.convs[b[0]];
+    const m = b[2];
+    if (!map[m]) map[m] = { model: m, inp: 0, cr: 0, out: 0, steps: 0, total: 0, isEst: c ? c[11] : 0 };
     map[m].inp += b[3];
     map[m].cr += b[4];
     map[m].out += b[5];
@@ -576,7 +747,7 @@ function renderModelBreakdown() {
       const wCr = (r.cr / maxTotal) * 100;
       const wIn = (r.inp / maxTotal) * 100;
       const wOut = (r.out / maxTotal) * 100;
-      const dot = MODEL_COLORS[idx % MODEL_COLORS.length];
+      const dot = SERIES_COLORS[idx % SERIES_COLORS.length];
 
       return `
         <div class="model-row ${sel ? 'selected' : ''} ${dim ? 'dimmed' : ''}" data-model="${esc(r.model)}">
@@ -614,7 +785,7 @@ function renderModelBreakdown() {
 }
 
 function renderConversations() {
-  const filtered = getFilteredConvs();
+  const filtered = getFilteredConvs(false);
   filtered.sort((a, b) => {
     switch (state.sort) {
       case 'uncached': return b[6] - a[6];
@@ -630,20 +801,21 @@ function renderConversations() {
   const limit = state.showAllConvs ? filtered.length : 30;
   const visible = filtered.slice(0, limit);
   document.getElementById('convCountSubtitle').textContent =
-    `Showing ${visible.length} of ${filtered.length} matching sessions (click any row for details)`;
+    `Showing ${visible.length} of ${filtered.length} matching sessions (click row for details, or Focus to filter entire dashboard)`;
   document.getElementById('loadMoreWrap').classList.toggle('hidden', filtered.length <= limit);
 
   const tbody = document.getElementById('convTableBody');
   if (visible.length === 0) {
-    tbody.innerHTML = '<tr><td colspan="7" class="empty-state">No conversations match your filters.</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="9" class="empty-state">No conversations match your filters.</td></tr>';
     return;
   }
 
   tbody.innerHTML = visible
     .map((c) => {
-      const [id, title, sub, , last, steps, inp, cr, out, , models, isEst] = c;
+      const [id, title, sub, , last, steps, inp, cr, out, , models, isEst, proj] = c;
       const tot = inp + cr + out;
       const t = isEst ? '~' : '';
+      const isFocused = state.conversationId === id;
       return `
         <tr data-id="${esc(id)}">
           <td>
@@ -654,39 +826,72 @@ function renderConversations() {
             </div>
             <div class="conv-meta mono">${esc(id.slice(0, 8))} · ${esc(models.slice(0, 2).map(prettyModel).join(', '))}${models.length > 2 ? ` +${models.length - 2}` : ''}</div>
           </td>
+          <td style="max-width:150px;">
+            <span class="badge proj-chip" data-proj="${esc(proj || 'No Project / General')}" style="max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer;" title="Filter by project: ${esc(proj || 'No Project / General')}">${esc(proj || 'No Project / General')}</span>
+          </td>
           <td class="tnum" style="color:var(--fg-2);white-space:nowrap;">${esc(last || '—')}</td>
           <td class="num tnum" style="color:var(--fg-2);">${t}${fmtInt(steps)}</td>
           <td class="num tnum">${t}${fmtCompact(inp)}</td>
           <td class="num tnum" style="color:var(--fg-2);">${t}${fmtCompact(cr)}</td>
           <td class="num tnum">${t}${fmtCompact(out)}</td>
           <td class="num tnum" style="font-weight:600;">${t}${fmtCompact(tot)}</td>
+          <td class="num">
+            <button class="btn focus-conv-btn ${isFocused ? 'btn-primary' : ''}" data-focus-id="${esc(id)}" style="padding:3px 8px;">${isFocused ? 'Focused' : 'Focus'}</button>
+          </td>
         </tr>
       `;
     })
     .join('');
 
-  const byId = Object.fromEntries(visible.map((c) => [c[0], c]));
+  tbody.querySelectorAll('.proj-chip').forEach((el) => {
+    el.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const p = el.dataset.proj;
+      state.project = state.project === p ? 'all' : p;
+      state.conversationId = null;
+      state.showAllConvs = false;
+      render();
+    });
+  });
+
+  tbody.querySelectorAll('.focus-conv-btn').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const id = btn.dataset.focusId;
+      state.conversationId = state.conversationId === id ? null : id;
+      state.granularity = state.conversationId ? 'day' : 'month';
+      state.selectedPeriod = null;
+      render();
+    });
+  });
+
   tbody.querySelectorAll('tr[data-id]').forEach((tr) => {
-    tr.addEventListener('click', () => openDetailModal(byId[tr.dataset.id]));
+    tr.addEventListener('click', () => openDetailModal(convById[tr.dataset.id]));
   });
 }
 
 function openDetailModal(c) {
   if (!c) return;
-  const [id, title, sub, first, last, steps, inp, cr, out, think, models, isEst, uiSteps] = c;
+  const [id, title, sub, first, last, steps, inp, cr, out, think, models, isEst, proj, parentId, uiSteps] = c;
   const totalIn = inp + cr;
   const tot = totalIn + out;
   const hit = totalIn > 0 ? ((cr / totalIn) * 100).toFixed(1) : '0.0';
   const t = isEst ? '~' : '';
+  const isFocused = state.conversationId === id;
 
   document.getElementById('modalBadges').innerHTML = `
     <span class="badge">${sub ? 'Subagent Session' : 'Main Conversation'}</span>
+    <span class="badge">${esc(proj || 'No Project / General')}</span>
     ${isEst
       ? `<span class="badge badge-warn">Legacy .pb Estimate (${fmtInt(uiSteps || 0)} UI steps)</span>`
       : '<span class="badge badge-ok">Exact Log</span>'}
   `;
   document.getElementById('modalTitle').textContent = title;
   document.getElementById('modalBody').innerHTML = `
+    <div style="display:flex;flex-wrap:wrap;gap:8px;">
+      <button id="modalFocusChatBtn" class="btn btn-primary">${isFocused ? 'Unfocus This Chat' : 'Focus Dashboard on This Chat'}</button>
+      <button id="modalFilterProjBtn" class="btn">Filter by Project: ${esc(proj || 'No Project / General')}</button>
+    </div>
     ${isEst ? `<div class="modal-box" style="border-color:var(--warning);color:var(--fg-2);">Encrypted pre-June-2026 <span class="mono">.pb</span> chat. Estimated at ~${fmtInt(DATA.meta.calibTokensPerUiStep)} tokens/UI step across its ${fmtInt(uiSteps || 0)} recorded steps.</div>` : ''}
     <div class="modal-grid tnum">
       <div class="modal-box"><div class="label-muted">Total Tokens</div><div style="font-size:16px;font-weight:700;margin-top:2px;">${t}${fmtInt(tot)}</div></div>
@@ -702,6 +907,7 @@ function openDetailModal(c) {
         ${models.map((m) => `<span class="badge mono">${esc(prettyModel(m))}</span>`).join('')}
       </div>
     </div>
+    ${parentId ? `<div><div class="label-muted" style="margin-bottom:5px;">Parent Conversation</div><div class="modal-box mono">${esc(parentId)}</div></div>` : ''}
     <div>
       <div class="label-muted" style="margin-bottom:5px;">Conversation ID</div>
       <div class="modal-box" style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
@@ -710,6 +916,22 @@ function openDetailModal(c) {
       </div>
     </div>
   `;
+
+  const close = () => document.getElementById('detailModal').classList.add('hidden');
+  document.getElementById('modalFocusChatBtn').addEventListener('click', () => {
+    state.conversationId = isFocused ? null : id;
+    state.granularity = state.conversationId ? 'day' : 'month';
+    state.selectedPeriod = null;
+    close();
+    render();
+  });
+  document.getElementById('modalFilterProjBtn').addEventListener('click', () => {
+    state.project = proj || 'No Project / General';
+    state.conversationId = null;
+    state.showAllConvs = false;
+    close();
+    render();
+  });
   document.getElementById('copyIdBtn').addEventListener('click', (e) => {
     navigator.clipboard?.writeText(id);
     e.target.textContent = 'Copied!';
@@ -719,13 +941,13 @@ function openDetailModal(c) {
 }
 
 function exportCsv() {
-  const rows = getFilteredConvs();
-  const header = ['conversation_id', 'data_source', 'type', 'first_date', 'last_date', 'model_calls', 'uncached_input', 'cache_read', 'output', 'thinking', 'total', 'models', 'title'];
+  const rows = getFilteredConvs(false);
+  const header = ['conversation_id', 'project', 'data_source', 'type', 'first_date', 'last_date', 'model_calls', 'uncached_input', 'cache_read', 'output', 'thinking', 'total', 'models', 'title'];
   const q = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
   const lines = [
     header.join(','),
     ...rows.map((c) =>
-      [c[0], c[11] ? 'legacy_pb_estimated' : 'exact', c[2] ? 'subagent' : 'main', c[3], c[4], c[5], c[6], c[7], c[8], c[9], c[6] + c[7] + c[8], c[10].join('; '), c[1]]
+      [c[0], c[12] || 'No Project / General', c[11] ? 'legacy_pb_estimated' : 'exact', c[2] ? 'subagent' : 'main', c[3], c[4], c[5], c[6], c[7], c[8], c[9], c[6] + c[7] + c[8], c[10].join('; '), c[1]]
         .map(q)
         .join(',')
     ),
@@ -741,12 +963,13 @@ function exportCsv() {
 function render() {
   if (!DATA) return;
   updateControlStyles();
-  const scoped = getFilteredBuckets(false, false);
-  const timelineBuckets = getFilteredBuckets(true, false);
-  const convs = getFilteredConvs();
+  const scoped = getFilteredBuckets();
+  const timelineBuckets = getFilteredBuckets({ ignorePeriod: true });
+  const convs = getFilteredConvs(false);
   renderKPIs(scoped, convs);
   renderTimeline(timelineBuckets);
   renderComposition(scoped);
+  renderProjectBreakdown();
   renderModelBreakdown();
   renderConversations();
 }
@@ -819,6 +1042,12 @@ function initStaticControls(app) {
     render();
   });
 
+  document.getElementById('projectSelect').addEventListener('change', (e) => {
+    state.project = e.target.value;
+    state.conversationId = null;
+    state.showAllConvs = false;
+    render();
+  });
   document.getElementById('modelSelect').addEventListener('change', (e) => {
     state.model = e.target.value;
     render();
@@ -840,7 +1069,9 @@ function initStaticControls(app) {
   document.getElementById('resetBtn').addEventListener('click', () => {
     state.range = 'all';
     state.session = 'all';
+    state.project = 'all';
     state.model = 'all';
+    state.conversationId = null;
     state.selectedPeriod = null;
     state.granularity = 'month';
     state.includeLegacy = true;
@@ -852,6 +1083,15 @@ function initStaticControls(app) {
   document.getElementById('clearPeriodBtn').addEventListener('click', () => {
     state.selectedPeriod = null;
     render();
+  });
+  document.getElementById('clearConvBtn').addEventListener('click', () => {
+    state.conversationId = null;
+    state.granularity = state.range === '7d' || state.range === '30d' ? 'day' : 'month';
+    render();
+  });
+  document.getElementById('toggleAllProjectsBtn').addEventListener('click', () => {
+    state.showAllProjects = !state.showAllProjects;
+    renderProjectBreakdown();
   });
   document.getElementById('loadMoreBtn').addEventListener('click', () => {
     state.showAllConvs = true;
@@ -919,7 +1159,7 @@ function initStaticControls(app) {
       } else {
         banner.style.borderColor = 'var(--success)';
         banner.innerHTML = `
-          <div><strong style="color:var(--success);">Up to date</strong> <span class="label-muted">(v${esc(info.currentVersion || '1.0.1')} is the latest release)</span></div>
+          <div><strong style="color:var(--success);">Up to date</strong> <span class="label-muted">(v${esc(info.currentVersion || '1.1.0')} is the latest release)</span></div>
           <div style="display:flex;gap:6px;align-items:center;">
             <button id="openRelBtn" class="btn">Releases</button>
             <button id="closeBannerBtn" class="btn">&times;</button>
@@ -960,12 +1200,12 @@ function initStaticControls(app) {
   });
 
   window.addEventListener('resize', () => {
-    if (DATA) renderTimeline(getFilteredBuckets(true, false));
+    if (DATA) renderTimeline(getFilteredBuckets({ ignorePeriod: true }));
   });
 }
 
 // Connect via MCP Apps SDK
-const app = new App({ name: 'Token Usage', version: '1.0.1' }, {});
+const app = new App({ name: 'Token Usage', version: '1.1.0' }, {});
 initStaticControls(app);
 
 // Register handlers BEFORE connecting so no notifications are missed
@@ -1009,7 +1249,6 @@ async function boot() {
       document.getElementById('refreshBtn').classList.add('hidden');
       document.getElementById('checkUpdateBtn').classList.add('hidden');
     } else {
-      // Safety net: if the host didn't replay ontoolresult within 1.5s, pull data directly
       setTimeout(async () => {
         if (DATA) return;
         try {

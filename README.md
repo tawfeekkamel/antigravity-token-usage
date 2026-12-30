@@ -16,8 +16,9 @@ A **100% local, read-only** MCP App plugin for [Google Antigravity](https://anti
 - **Exact Deduplicated Metrics:** Reads per-call `input_tokens`, `cache_read_tokens`, `output_tokens`, and **thinking vs. visible output** tokens from `conversations/*.db`, automatically deduplicating forked sessions by API response ID so usage is never double-counted.
 - **Automatic `transcript.jsonl` Fallback:** If a session has no `.db` file (or if Antigravity changes its internal `.db` schema in a future release), the scanner automatically falls back to plain-text `brain/<id>/.system_generated/logs/transcript.jsonl`.
 - **Legacy Encrypted `.pb` Chat Estimates (Optional Toggle):** Pre-June-2026 `.pb` files are encrypted and never decrypted; the plugin reads only their public titles, dates, and step counts from `conversation_summaries.db` to offer an optional, clearly badged (`Est.`) calibrated estimate that can be toggled on or off anytime.
+- **Project & Conversation Analytics:** Dedicated **Usage by Project** leaderboard ranked by total tokens (attributing subagents to their parent project), a **Project** filter dropdown, and one-click **Focus** on any individual conversation to cross-filter every chart and KPI.
 - **Interactive Cross-Filtering & Export:**
-  - Filter by time range, session type (Main Chats vs. Subagents), model, or click any bar in the Monthly / Daily timeline.
+  - Filter by project, individual conversation, time range, session type (Main Chats vs. Subagents), model, or click any bar in the Monthly / Daily timeline.
   - Searchable, sortable Conversations Explorer with per-session detail modal.
   - One-click **Export CSV** for the active filter view.
   - Native Antigravity light/dark theme sync via `@modelcontextprotocol/ext-apps`.

@@ -116,6 +116,32 @@ function extractStepTimestamp(buf) {
   return new Date(sec.v * 1000).toISOString();
 }
 
+function parseWorkspaceName(workspaceUrisRaw) {
+  if (!workspaceUrisRaw) return '';
+  let arr = [];
+  try {
+    const parsed = JSON.parse(workspaceUrisRaw);
+    if (Array.isArray(parsed)) arr = parsed;
+  } catch {
+    if (typeof workspaceUrisRaw === 'string' && workspaceUrisRaw.startsWith('file://')) {
+      arr = [workspaceUrisRaw];
+    }
+  }
+  for (const uri of arr) {
+    if (typeof uri !== 'string' || !uri) continue;
+    let decoded = uri;
+    try {
+      decoded = decodeURIComponent(uri);
+    } catch {}
+    const cleaned = decoded.replace(/^file:\/\/\/?/i, '').replace(/[\\/]+$/, '');
+    const parts = cleaned.split(/[\\/]/).filter(Boolean);
+    if (parts.length > 0) {
+      return parts[parts.length - 1].trim();
+    }
+  }
+  return '';
+}
+
 function readTranscriptSteps(tPath) {
   let hasUserInput = false;
   let preview = '';
@@ -166,25 +192,53 @@ export function scanTokenUsage() {
     { name: 'antigravity-cli', dir: path.join(os.homedir(), '.gemini', 'antigravity-cli') },
   ];
 
-  // 1. Read conversation_summaries.db (titles, parent IDs, step counts, legacy .pb metadata)
+  // 1. Read conversation_summaries.db (titles, projects, workspace URIs, parent links, legacy .pb step counts)
   const summaries = {};
+  const parentLinks = {};
+  const ftsProjects = {};
+
   for (const root of roots) {
     const sumPath = path.join(root.dir, 'conversation_summaries.db');
     if (!fs.existsSync(sumPath)) continue;
     try {
       const db = new DatabaseSync(sumPath, { readOnly: true });
+      try {
+        for (const r of db.prepare('SELECT DISTINCT conversation_id, project, workspace FROM conversations_fts').all()) {
+          const p = String(r.project || '').trim();
+          let w = String(r.workspace || '').trim();
+          try { w = decodeURIComponent(w); } catch {}
+          if (p || w) {
+            ftsProjects[r.conversation_id] = p || w;
+          }
+        }
+      } catch {}
+
+      try {
+        for (const r of db.prepare('SELECT conversation_id, parent_id FROM conversation_parents').all()) {
+          if (r.conversation_id && r.parent_id) {
+            parentLinks[r.conversation_id] = r.parent_id;
+          }
+        }
+      } catch {}
+
       const rows = db
         .prepare(
-          'SELECT conversation_id, title, preview, step_count, last_modified_time, parent_conversation_id FROM conversation_summaries'
+          'SELECT conversation_id, title, preview, step_count, last_modified_time, workspace_uris, project_id, parent_conversation_id FROM conversation_summaries'
         )
         .all();
       for (const r of rows) {
         const lm = String(r.last_modified_time || '');
+        const wsName = parseWorkspaceName(r.workspace_uris);
+        const ftsName = ftsProjects[r.conversation_id] || '';
+        const parentId = r.parent_conversation_id || parentLinks[r.conversation_id] || '';
+        if (parentId) parentLinks[r.conversation_id] = parentId;
         summaries[r.conversation_id] = {
           title: String(r.title || r.preview || '').trim(),
           stepCount: Number(r.step_count || 0),
           lastMod: lm.startsWith('0001') ? '' : lm.slice(0, 10),
-          parentId: r.parent_conversation_id || '',
+          parentId,
+          project: ftsName || wsName || '',
+          projectId: r.project_id || '',
           root: root.name,
         };
       }
@@ -193,6 +247,40 @@ export function scanTokenUsage() {
       // Ignore unreadable summary DB
     }
   }
+
+  // Canonicalize project names (case/whitespace normalization while keeping prettiest casing)
+  const canonicalProjectMap = new Map();
+  const normalizeProject = (raw) => {
+    const cleaned = String(raw || '').trim();
+    if (!cleaned || cleaned === 'outside-of-project' || cleaned === 'default-cli-project') {
+      return '';
+    }
+    const key = cleaned.toLowerCase().replace(/\s+/g, ' ');
+    if (!canonicalProjectMap.has(key)) canonicalProjectMap.set(key, cleaned);
+    return canonicalProjectMap.get(key);
+  };
+
+  const resolveProject = (id) => {
+    let cur = id;
+    for (let depth = 0; depth < 6 && cur; depth++) {
+      const direct = normalizeProject(summaries[cur]?.project || ftsProjects[cur] || '');
+      if (direct) return direct;
+      cur = summaries[cur]?.parentId || parentLinks[cur] || '';
+    }
+    return 'No Project / General';
+  };
+
+  const resolveRootParent = (id) => {
+    let cur = id;
+    let last = '';
+    for (let depth = 0; depth < 6 && cur; depth++) {
+      const p = summaries[cur]?.parentId || parentLinks[cur] || '';
+      if (!p || p === cur) break;
+      last = p;
+      cur = p;
+    }
+    return last;
+  };
 
   // 2. Collect all .db files oldest-first so deduplicating forked respIds credits the original session
   const allDbFiles = [];
@@ -303,7 +391,9 @@ export function scanTokenUsage() {
 
     parsedExactIds.add(id);
     const sum = summaries[id];
-    const isSub = sum?.parentId ? 1 : hasUserInput ? 0 : 1;
+    const parentId = resolveRootParent(id);
+    const isSub = parentId ? 1 : hasUserInput ? 0 : 1;
+    const project = resolveProject(id);
     const title = (sum?.title || tr.preview || (isSub ? '(Subagent session)' : '(Untitled chat)')).slice(0, 90);
 
     if (sum && sum.stepCount > 0 && !isSub) {
@@ -317,7 +407,7 @@ export function scanTokenUsage() {
       }
     }
 
-    dbEntries.push({ id, title, isSub, calls });
+    dbEntries.push({ id, title, isSub, project, parentId, calls });
   }
 
   // 3. Fallback: scan transcript.jsonl for any brain/<id> not already parsed from .db
@@ -339,20 +429,23 @@ export function scanTokenUsage() {
       if (tr.steps.length === 0) continue;
       parsedExactIds.add(id);
       const sum = summaries[id];
-      const isSub = sum?.parentId ? 1 : tr.hasUserInput ? 0 : 1;
+      const parentId = resolveRootParent(id);
+      const isSub = parentId ? 1 : tr.hasUserInput ? 0 : 1;
+      const project = resolveProject(id);
       const title = (sum?.title || tr.preview || (isSub ? '(Subagent session)' : '(Untitled chat)')).slice(0, 90);
-      fallbackEntries.push({ id, title, isSub, steps: tr.steps });
+      fallbackEntries.push({ id, title, isSub, project, parentId, steps: tr.steps });
     }
   }
 
-  // 4. Aggregate buckets and conversations
-  // Bucket tuple: [0:day, 1:model, 2:sub, 3:in, 4:cr, 5:out, 6:think, 7:steps, 8:isEst]
-  // Conv tuple:   [0:id, 1:title, 2:sub, 3:first, 4:last, 5:steps, 6:in, 7:cr, 8:out, 9:think, 10:models, 11:isEst, 12?:uiSteps]
-  const buckets = {};
-  const convs = [];
+  // 4. Build conversations list & compact per-conversation (convIdx, day, model) buckets
+  // Conv tuple:
+  //   [0:id, 1:title, 2:sub, 3:first, 4:last, 5:steps, 6:in, 7:cr, 8:out, 9:think, 10:models, 11:isEst, 12:project, 13:parentId, 14?:uiSteps]
+  // Bucket tuple:
+  //   [0:convIdx, 1:day, 2:model, 3:in, 4:cr, 5:out, 6:think, 7:steps]
+  const rawEntries = [];
   const resolveModel = (id) => enumToName[id] || (id ? `model-id-${id}` : 'unknown');
 
-  const addEntry = (id, title, isSub, calls, isEst, uiSteps) => {
+  const collectEntry = (id, title, isSub, project, parentId, calls, isEst, uiSteps) => {
     let cIn = 0;
     let cCr = 0;
     let cOut = 0;
@@ -360,51 +453,77 @@ export function scanTokenUsage() {
     let first = '';
     let last = '';
     const mMap = {};
+    const localBuckets = {};
 
     for (const c of calls) {
       const mName = c.modelName;
+      const day = c.day || 'unknown';
+      const cnt = c.callCount || 1;
       cIn += c.input;
       cCr += c.cacheRead;
       cOut += c.output;
       cThink += c.thinking || 0;
-      if (c.day) {
-        if (!first || c.day < first) first = c.day;
-        if (!last || c.day > last) last = c.day;
+      if (day !== 'unknown') {
+        if (!first || day < first) first = day;
+        if (!last || day > last) last = day;
       }
       mMap[mName] = (mMap[mName] || 0) + (c.input + c.cacheRead + c.output);
-      const bk = `${c.day || 'unknown'}|${mName}|${isSub}|${isEst}`;
-      if (!buckets[bk]) buckets[bk] = [c.day || 'unknown', mName, isSub, 0, 0, 0, 0, 0, isEst];
-      buckets[bk][3] += c.input;
-      buckets[bk][4] += c.cacheRead;
-      buckets[bk][5] += c.output;
-      buckets[bk][6] += c.thinking || 0;
-      buckets[bk][7] += c.callCount || 1;
+      const bk = `${day}|${mName}`;
+      if (!localBuckets[bk]) localBuckets[bk] = [day, mName, 0, 0, 0, 0, 0];
+      localBuckets[bk][2] += c.input;
+      localBuckets[bk][3] += c.cacheRead;
+      localBuckets[bk][4] += c.output;
+      localBuckets[bk][5] += c.thinking || 0;
+      localBuckets[bk][6] += cnt;
     }
 
     const topModels = Object.entries(mMap)
       .sort((a, b) => b[1] - a[1])
       .map((x) => x[0]);
     const totalCalls = calls.reduce((acc, c) => acc + (c.callCount || 1), 0);
-    const row = [id, title, isSub, first, last, totalCalls, cIn, cCr, cOut, cThink, topModels, isEst];
-    if (uiSteps !== undefined) row.push(uiSteps);
-    convs.push(row);
+    const convRow = [
+      id,
+      title,
+      isSub,
+      first,
+      last,
+      totalCalls,
+      cIn,
+      cCr,
+      cOut,
+      cThink,
+      topModels,
+      isEst,
+      project,
+      parentId || '',
+    ];
+    if (uiSteps !== undefined) convRow.push(uiSteps);
+    rawEntries.push({
+      total: cIn + cCr + cOut,
+      convRow,
+      localBuckets: Object.values(localBuckets),
+    });
   };
 
   for (const e of dbEntries) {
-    addEntry(
+    collectEntry(
       e.id,
       e.title,
       e.isSub,
+      e.project,
+      e.parentId,
       e.calls.map((c) => ({ ...c, modelName: resolveModel(c.modelId) })),
       0
     );
   }
 
   for (const e of fallbackEntries) {
-    addEntry(
+    collectEntry(
       e.id,
       e.title,
       e.isSub,
+      e.project,
+      e.parentId,
       e.steps.map((s) => ({ ...s, modelName: s.model || 'unknown' })),
       0
     );
@@ -452,12 +571,16 @@ export function scanTokenUsage() {
       const estOut = Math.round(uiSteps * rateOut);
       const estThink = Math.round(uiSteps * rateThink);
       const estCalls = Math.max(1, Math.round(uiSteps * rateCalls));
-      const isSub = sum?.parentId ? 1 : 0;
+      const parentId = resolveRootParent(id);
+      const isSub = parentId ? 1 : 0;
+      const project = resolveProject(id);
       const title = (sum?.title || '(Legacy .pb chat)').slice(0, 90);
-      addEntry(
+      collectEntry(
         id,
         title,
         isSub,
+        project,
+        parentId,
         [{ day, modelName: 'legacy-pb-estimated', input: estIn, cacheRead: estCr, output: estOut, thinking: estThink, callCount: estCalls }],
         1,
         uiSteps
@@ -465,7 +588,17 @@ export function scanTokenUsage() {
     }
   }
 
-  convs.sort((a, b) => b[6] + b[7] + b[8] - (a[6] + a[7] + a[8]));
+  rawEntries.sort((a, b) => b.total - a.total);
+  const convs = [];
+  const buckets = [];
+  for (let idx = 0; idx < rawEntries.length; idx++) {
+    convs.push(rawEntries[idx].convRow);
+    for (const lb of rawEntries[idx].localBuckets) {
+      buckets.push([idx, lb[0], lb[1], lb[2], lb[3], lb[4], lb[5], lb[6]]);
+    }
+  }
+
+  const projectSet = new Set(convs.map((c) => c[12]));
 
   return {
     generatedAt: new Date().toISOString(),
@@ -479,15 +612,16 @@ export function scanTokenUsage() {
       dedupedCalls,
       uniqueExactCalls: totalRawCalls - dedupedCalls + fallbackEntries.reduce((a, e) => a + e.steps.length, 0),
       calibTokensPerUiStep: Math.round(rateIn + rateCr + rateOut),
+      projectCount: projectSet.size,
     },
-    buckets: Object.values(buckets).sort((a, b) => a[0].localeCompare(b[0])),
+    buckets,
     convs,
   };
 }
 
 export function summarizeUsage(data, opts = {}) {
-  const { days, month, model, includeLegacy = true, sessionType = 'all' } = opts;
-  const allDays = [...new Set(data.buckets.map((b) => b[0]).filter((d) => d && d !== 'unknown'))].sort();
+  const { days, month, model, project, conversationId, includeLegacy = true, sessionType = 'all' } = opts;
+  const allDays = [...new Set(data.buckets.map((b) => b[1]).filter((d) => d && d !== 'unknown'))].sort();
   const maxDay = allDays[allDays.length - 1] || new Date().toISOString().slice(0, 10);
   let cutoffDay = null;
   if (days && Number(days) > 0) {
@@ -496,16 +630,26 @@ export function summarizeUsage(data, opts = {}) {
     cutoffDay = dt.toISOString().slice(0, 10);
   }
 
+  const projNeedle = project && project !== 'all' ? project.toLowerCase() : null;
+  const convNeedle = conversationId ? conversationId.toLowerCase() : null;
+
   let exactIn = 0, exactCr = 0, exactOut = 0, exactThink = 0, exactCalls = 0;
   let estTot = 0, estCalls = 0;
   const byModel = {};
+  const byProject = {};
 
   for (const b of data.buckets) {
-    const [day, m, sub, inp, cr, out, think, steps, isEst] = b;
+    const [convIdx, day, m, inp, cr, out, think, steps] = b;
+    const c = data.convs[convIdx];
+    if (!c) continue;
+    const [id, , sub, , , , , , , , , isEst, proj, parentId] = c;
+
     if (!includeLegacy && isEst === 1) continue;
     if (sessionType === 'main' && sub === 1) continue;
     if (sessionType === 'sub' && sub === 0) continue;
     if (model && model !== 'all' && m !== model) continue;
+    if (projNeedle && proj.toLowerCase() !== projNeedle) continue;
+    if (convNeedle && id.toLowerCase() !== convNeedle && parentId.toLowerCase() !== convNeedle) continue;
     if (cutoffDay && (!day || day === 'unknown' || day < cutoffDay)) continue;
     if (month && (!day || !day.startsWith(month))) continue;
 
@@ -520,11 +664,17 @@ export function summarizeUsage(data, opts = {}) {
       exactCalls += steps;
     }
     byModel[m] = (byModel[m] || 0) + (inp + cr + out);
+    byProject[proj] = (byProject[proj] || 0) + (inp + cr + out);
   }
 
   const exactTot = exactIn + exactCr + exactOut;
   const fmtM = (n) => (n >= 1e9 ? `${(n / 1e9).toFixed(2)}B` : n >= 1e6 ? `${(n / 1e6).toFixed(2)}M` : `${(n / 1e3).toFixed(1)}K`);
   const hitRate = exactIn + exactCr > 0 ? ((exactCr / (exactIn + exactCr)) * 100).toFixed(1) : '0.0';
+  const topProjects = Object.entries(byProject)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 5)
+    .map(([p, t]) => `${p}: ${fmtM(t)}`)
+    .join(', ');
   const topModels = Object.entries(byModel)
     .sort((a, b) => b[1] - a[1])
     .slice(0, 5)
@@ -537,6 +687,7 @@ export function summarizeUsage(data, opts = {}) {
   if (includeLegacy && estTot > 0) {
     parts.push(`Legacy encrypted .pb estimates: ~${fmtM(estTot)} tokens (~${estCalls.toLocaleString('en-US')} est. calls). Combined: ~${fmtM(exactTot + estTot)} tokens.`);
   }
+  if (topProjects) parts.push(`Top projects: ${topProjects}.`);
   if (topModels) parts.push(`Top models: ${topModels}.`);
 
   return {
@@ -550,6 +701,10 @@ export function summarizeUsage(data, opts = {}) {
       exactCalls,
       legacyEstimatedTotal: estTot,
       combinedTotal: exactTot + estTot,
+      topProjects: Object.entries(byProject)
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 10)
+        .map(([name, total]) => ({ name, total })),
     },
   };
 }

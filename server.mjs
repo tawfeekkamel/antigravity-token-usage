@@ -7,7 +7,7 @@ import { z } from 'zod';
 import { scanTokenUsage, summarizeUsage } from './scanner.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const APP_VERSION = '1.0.1';
+const APP_VERSION = '1.1.0';
 const REPO_SLUG = 'tawfeekkamel/antigravity-token-usage';
 const APP_URI = 'ui://token-usage/dashboard.html';
 const APP_HTML_PATH =
@@ -81,6 +81,11 @@ server.registerTool(
         .optional()
         .describe('Filter to main chats, subagents, or all'),
       model: z.string().optional().describe('Optional initial model filter'),
+      project: z.string().optional().describe('Optional initial project/workspace name filter'),
+      conversationId: z
+        .string()
+        .optional()
+        .describe('Optional initial conversation ID to focus the dashboard on'),
     },
     _meta: {
       ui: {
@@ -101,6 +106,8 @@ server.registerTool(
       includeLegacy: args.includeLegacy !== false,
       sessionType: args.sessionType || 'all',
       model: args.model,
+      project: args.project,
+      conversationId: args.conversationId,
     });
     return {
       content: [{ type: 'text', text: summary.text }],
@@ -113,6 +120,8 @@ server.registerTool(
           includeLegacy: args.includeLegacy !== false,
           sessionType: args.sessionType || 'all',
           model: args.model || 'all',
+          project: args.project || 'all',
+          conversationId: args.conversationId || null,
         },
       },
     };
@@ -237,6 +246,8 @@ server.registerTool(
       days: z.number().int().positive().optional().describe('Limit to the last N days'),
       month: z.string().optional().describe('Limit to a specific month (YYYY-MM)'),
       model: z.string().optional().describe('Filter to a specific model ID'),
+      project: z.string().optional().describe('Filter to a specific project/workspace name'),
+      conversationId: z.string().optional().describe('Filter to a specific conversation ID (and its subagents)'),
       includeLegacy: z.boolean().optional().describe('Include legacy .pb estimates (default true)'),
       sessionType: z.enum(['all', 'main', 'sub']).optional().describe('Filter main vs subagents'),
     },
