@@ -1,7 +1,7 @@
 {
   "name": "token-usage",
   "displayName": "Token Usage",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "Local, read-only Antigravity token usage dashboard scanning your chat databases, transcripts, and legacy summaries with project, conversation, model, caching, and thinking-token breakdowns.",
   "author": {
     "name": "tawfeekkamel",

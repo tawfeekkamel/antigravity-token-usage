@@ -1,5 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
+import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
@@ -13,8 +15,9 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = fs.existsSync(path.join(__dirname, 'plugin.json'))
   ? __dirname
   : path.resolve(__dirname, '..');
-const APP_VERSION = '1.2.0';
+const APP_VERSION = '1.2.1';
 const REPO_SLUG = 'tawfeekkamel/antigravity-token-usage';
+const RELEASE_BUNDLE_ASSET = 'token-usage-bundle.json.gz';
 const APP_URI = 'ui://token-usage/dashboard.html';
 const APP_HTML_PATH =
   process.env.TOKEN_USAGE_APP_HTML ||
@@ -257,6 +260,7 @@ const ALLOWED_UPDATE_FILES = [
   'dist/app.html',
   'dist/server.mjs',
 ];
+const ALLOWED_UPDATE_SET = new Set(ALLOWED_UPDATE_FILES);
 
 async function updateViaGit(pluginDir) {
   const { stdout } = await execFileAsync('git', ['pull', '--ff-only', 'origin', 'main'], {
@@ -266,13 +270,96 @@ async function updateViaGit(pluginDir) {
   return { method: 'git', output: String(stdout || '').trim() };
 }
 
-async function updateViaGitHubRelease(pluginDir, tag) {
+function writeFilesAtomically(items) {
+  for (const item of items) {
+    fs.mkdirSync(path.dirname(item.dest), { recursive: true });
+    const tmp = `${item.dest}.update-tmp`;
+    fs.writeFileSync(tmp, item.buf);
+    fs.renameSync(tmp, item.dest);
+  }
+}
+
+async function updateViaReleaseAsset(pluginDir, tag, assetUrl) {
+  const ref = tag || 'latest';
+  const url =
+    assetUrl ||
+    `https://github.com/${REPO_SLUG}/releases/download/${encodeURIComponent(ref)}/${RELEASE_BUNDLE_ASSET}`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 20000);
+  let gzBuf;
+  try {
+    const res = await fetch(url, {
+      headers: {
+        Accept: 'application/octet-stream',
+        'User-Agent': `antigravity-token-usage/${APP_VERSION}`,
+      },
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      throw new Error(`Release asset download failed (HTTP ${res.status})`);
+    }
+    gzBuf = Buffer.from(await res.arrayBuffer());
+  } finally {
+    clearTimeout(timer);
+  }
+
+  if (gzBuf.length < 1024 || gzBuf.length > 10 * 1024 * 1024) {
+    throw new Error(`Unexpected release asset size (${gzBuf.length} bytes)`);
+  }
+
+  const bundle = JSON.parse(zlib.gunzipSync(gzBuf).toString('utf8'));
+  if (bundle?.format !== 1 || !Array.isArray(bundle.files) || bundle.files.length === 0) {
+    throw new Error('Invalid release bundle format');
+  }
+
+  const rootPrefix = path.resolve(pluginDir) + path.sep;
+  const verified = [];
+  const seen = new Set();
+
+  for (const entry of bundle.files) {
+    const relPath = String(entry?.path || '');
+    if (!ALLOWED_UPDATE_SET.has(relPath)) {
+      throw new Error(`Disallowed file in release bundle: ${relPath}`);
+    }
+    const dest = path.resolve(pluginDir, relPath);
+    if (!dest.startsWith(rootPrefix)) {
+      throw new Error(`Unsafe target path: ${relPath}`);
+    }
+    const buf = Buffer.from(String(entry.data || ''), entry.encoding === 'utf8' ? 'utf8' : 'base64');
+    if (typeof entry.size === 'number' && buf.length !== entry.size) {
+      throw new Error(`Size mismatch for ${relPath}`);
+    }
+    if (entry.sha256) {
+      const actualHash = crypto.createHash('sha256').update(buf).digest('hex');
+      if (actualHash !== entry.sha256) {
+        throw new Error(`Checksum mismatch for ${relPath}`);
+      }
+    }
+    if ((relPath === 'dist/app.html' || relPath === 'dist/server.mjs') && buf.length < 1024) {
+      throw new Error(`Bundled ${relPath} looks unexpectedly small (${buf.length} bytes)`);
+    }
+    seen.add(relPath);
+    verified.push({ relPath, dest, buf });
+  }
+
+  for (const required of ['plugin.json', 'dist/app.html', 'dist/server.mjs']) {
+    if (!seen.has(required)) {
+      throw new Error(`Release bundle missing required file: ${required}`);
+    }
+  }
+
+  writeFilesAtomically(verified);
+  return { method: 'release-asset', filesUpdated: verified.length, ref, asset: RELEASE_BUNDLE_ASSET };
+}
+
+async function updateViaGitHubRaw(pluginDir, tag) {
   const ref = tag || 'main';
   // Download all files into memory first so a failed network call never leaves a half-written plugin
   const downloaded = [];
+  const rootPrefix = path.resolve(pluginDir) + path.sep;
   for (const relPath of ALLOWED_UPDATE_FILES) {
     const dest = path.resolve(pluginDir, relPath);
-    if (!dest.startsWith(path.resolve(pluginDir) + path.sep)) {
+    if (!dest.startsWith(rootPrefix)) {
       throw new Error(`Unsafe target path: ${relPath}`);
     }
     const url = `https://raw.githubusercontent.com/${REPO_SLUG}/${encodeURIComponent(ref)}/${relPath}`;
@@ -299,12 +386,7 @@ async function updateViaGitHubRelease(pluginDir, tag) {
     }
   }
 
-  for (const item of downloaded) {
-    fs.mkdirSync(path.dirname(item.dest), { recursive: true });
-    const tmp = `${item.dest}.update-tmp`;
-    fs.writeFileSync(tmp, item.buf);
-    fs.renameSync(tmp, item.dest);
-  }
+  writeFilesAtomically(downloaded);
   return { method: 'github-raw', filesUpdated: downloaded.length, ref };
 }
 
@@ -331,8 +413,12 @@ server.registerTool(
   async (args = {}) => {
     try {
       let targetTag = args.tag || '';
-      if (!targetTag) {
-        const res = await fetch(`https://api.github.com/repos/${REPO_SLUG}/releases/latest`, {
+      let bundleAssetUrl = '';
+      const relEndpoint = targetTag
+        ? `https://api.github.com/repos/${REPO_SLUG}/releases/tags/${encodeURIComponent(targetTag)}`
+        : `https://api.github.com/repos/${REPO_SLUG}/releases/latest`;
+      try {
+        const res = await fetch(relEndpoint, {
           headers: {
             Accept: 'application/vnd.github+json',
             'User-Agent': `antigravity-token-usage/${APP_VERSION}`,
@@ -341,20 +427,34 @@ server.registerTool(
         if (res.ok) {
           const rel = await res.json();
           if (rel?.tag_name) targetTag = String(rel.tag_name);
+          const asset = Array.isArray(rel?.assets)
+            ? rel.assets.find((a) => a?.name === RELEASE_BUNDLE_ASSET && a?.browser_download_url)
+            : null;
+          if (asset) bundleAssetUrl = String(asset.browser_download_url);
         }
-      }
+      } catch {}
 
       const hasGit = fs.existsSync(path.join(PLUGIN_ROOT, '.git'));
+      const downloadNonGit = async () => {
+        if (bundleAssetUrl || targetTag) {
+          try {
+            return await updateViaReleaseAsset(PLUGIN_ROOT, targetTag, bundleAssetUrl);
+          } catch {
+            // Older releases before v1.2.1 didn't attach token-usage-bundle.json.gz
+          }
+        }
+        return await updateViaGitHubRaw(PLUGIN_ROOT, targetTag || 'main');
+      };
+
       let result;
       if (hasGit) {
         try {
           result = await updateViaGit(PLUGIN_ROOT);
         } catch {
-          // Fall back to direct GitHub download if git isn't installed or pull fails
-          result = await updateViaGitHubRelease(PLUGIN_ROOT, targetTag || 'main');
+          result = await downloadNonGit();
         }
       } else {
-        result = await updateViaGitHubRelease(PLUGIN_ROOT, targetTag || 'main');
+        result = await downloadNonGit();
       }
 
       let installedVersion = targetTag.replace(/^v/i, '') || APP_VERSION;

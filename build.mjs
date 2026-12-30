@@ -1,11 +1,15 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
+import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import * as esbuild from 'esbuild';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const distDir = path.join(__dirname, 'dist');
+const releaseDir = path.join(__dirname, 'release');
 fs.mkdirSync(distDir, { recursive: true });
+fs.mkdirSync(releaseDir, { recursive: true });
 
 // 1. Bundle browser MCP App UI into single self-contained HTML
 const uiRes = await esbuild.build({
@@ -47,3 +51,59 @@ await esbuild.build({
 });
 const srvSize = fs.statSync(serverOut).size;
 console.log(`Built ${serverOut} (${(srvSize / 1024).toFixed(1)} KB)`);
+
+// 3. Package single-file integrity-checked GitHub Release bundle (for fast one-click updates)
+const BUNDLE_FILES = [
+  'plugin.json',
+  'mcp_config.json',
+  'package.json',
+  'README.md',
+  'LICENSE',
+  'build.mjs',
+  'scanner.mjs',
+  'server.mjs',
+  'assets/logo.svg',
+  'skills/token-usage/SKILL.md',
+  'src/app.js',
+  'src/template.html',
+  'dist/app.html',
+  'dist/server.mjs',
+];
+
+const pluginMeta = JSON.parse(fs.readFileSync(path.join(__dirname, 'plugin.json'), 'utf8'));
+const bundleEntries = [];
+for (const relPath of BUNDLE_FILES) {
+  const fullPath = path.join(__dirname, relPath);
+  if (!fs.existsSync(fullPath)) {
+    throw new Error(`Missing required bundle file: ${relPath}`);
+  }
+  const buf = fs.readFileSync(fullPath);
+  const sha256 = crypto.createHash('sha256').update(buf).digest('hex');
+  bundleEntries.push({
+    path: relPath,
+    size: buf.length,
+    sha256,
+    encoding: 'base64',
+    data: buf.toString('base64'),
+  });
+}
+
+const bundlePayload = {
+  format: 1,
+  name: pluginMeta.name || 'token-usage',
+  version: pluginMeta.version || '0.0.0',
+  createdAt: new Date().toISOString(),
+  files: bundleEntries,
+};
+
+const gzBuf = zlib.gzipSync(Buffer.from(JSON.stringify(bundlePayload), 'utf8'), { level: 9 });
+const roundTrip = JSON.parse(zlib.gunzipSync(gzBuf).toString('utf8'));
+if (roundTrip.files.length !== BUNDLE_FILES.length) {
+  throw new Error('Release bundle verification failed');
+}
+
+const bundleOut = path.join(releaseDir, 'token-usage-bundle.json.gz');
+fs.writeFileSync(bundleOut, gzBuf);
+console.log(
+  `Built ${bundleOut} (${(gzBuf.length / 1024).toFixed(1)} KB, ${bundleEntries.length} files, v${bundlePayload.version})`
+);

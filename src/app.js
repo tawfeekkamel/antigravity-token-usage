@@ -1209,7 +1209,7 @@ function initStaticControls(app) {
       } else {
         banner.style.borderColor = 'var(--success)';
         banner.innerHTML = `
-          <div><strong style="color:var(--success);">Up to date</strong> <span class="label-muted">(v${esc(info.currentVersion || '1.2.0')} is the latest release)</span></div>
+          <div><strong style="color:var(--success);">Up to date</strong> <span class="label-muted">(v${esc(info.currentVersion || '1.2.1')} is the latest release)</span></div>
           <div style="display:flex;gap:6px;align-items:center;">
             <button id="openRelBtn" class="btn">Releases</button>
             <button id="closeBannerBtn" class="btn">&times;</button>
@@ -1235,7 +1235,7 @@ function initStaticControls(app) {
 }
 
 // Connect via MCP Apps SDK
-const app = new App({ name: 'Token Usage', version: '1.2.0' }, {});
+const app = new App({ name: 'Token Usage', version: '1.2.1' }, {});
 initStaticControls(app);
 
 // Register handlers BEFORE connecting so no notifications are missed
