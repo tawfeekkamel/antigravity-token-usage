@@ -7,6 +7,8 @@ import { z } from 'zod';
 import { scanTokenUsage, summarizeUsage } from './scanner.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const APP_VERSION = '1.0.1';
+const REPO_SLUG = 'tawfeekkamel/antigravity-token-usage';
 const APP_URI = 'ui://token-usage/dashboard.html';
 const APP_HTML_PATH =
   process.env.TOKEN_USAGE_APP_HTML ||
@@ -14,8 +16,17 @@ const APP_HTML_PATH =
     ? path.join(__dirname, 'app.html')
     : path.join(__dirname, 'dist', 'app.html'));
 
+function compareSemver(a, b) {
+  const pa = String(a || '').replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+  const pb = String(b || '').replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < 3; i++) {
+    if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) - (pb[i] || 0);
+  }
+  return 0;
+}
+
 const server = new McpServer(
-  { name: 'token-usage', version: '1.0.0' },
+  { name: 'token-usage', version: APP_VERSION },
   { capabilities: { resources: {}, tools: {} } }
 );
 
@@ -95,6 +106,8 @@ server.registerTool(
       content: [{ type: 'text', text: summary.text }],
       structuredContent: {
         ...data,
+        version: APP_VERSION,
+        repoUrl: `https://github.com/${REPO_SLUG}`,
         initialFilters: {
           range: args.range || 'all',
           includeLegacy: args.includeLegacy !== false,
@@ -123,8 +136,93 @@ server.registerTool(
     const data = scanTokenUsage();
     return {
       content: [{ type: 'text', text: `Refreshed at ${data.generatedAt}` }],
-      structuredContent: data,
+      structuredContent: {
+        ...data,
+        version: APP_VERSION,
+        repoUrl: `https://github.com/${REPO_SLUG}`,
+      },
     };
+  }
+);
+
+// 3b. App-only opt-in update check (only runs when user explicitly clicks "Check Updates")
+server.registerTool(
+  'check_for_updates',
+  {
+    title: 'Check for Updates',
+    description: 'Opt-in check against GitHub Releases to see if a newer plugin version is available.',
+    inputSchema: {},
+    _meta: {
+      ui: {
+        visibility: ['app'],
+      },
+    },
+  },
+  async () => {
+    const releasesUrl = `https://github.com/${REPO_SLUG}/releases`;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 6000);
+    try {
+      const res = await fetch(`https://api.github.com/repos/${REPO_SLUG}/releases/latest`, {
+        headers: {
+          Accept: 'application/vnd.github+json',
+          'User-Agent': `antigravity-token-usage/${APP_VERSION}`,
+        },
+        signal: controller.signal,
+      });
+      if (res.status === 404) {
+        return {
+          content: [{ type: 'text', text: `No published GitHub releases yet (running v${APP_VERSION}).` }],
+          structuredContent: {
+            currentVersion: APP_VERSION,
+            latestVersion: APP_VERSION,
+            updateAvailable: false,
+            releaseUrl: releasesUrl,
+            releaseNotes: '',
+            message: `Up to date (v${APP_VERSION})`,
+          },
+        };
+      }
+      if (!res.ok) {
+        throw new Error(`GitHub API returned HTTP ${res.status}`);
+      }
+      const rel = await res.json();
+      const latestVersion = String(rel.tag_name || APP_VERSION).replace(/^v/i, '');
+      const updateAvailable = compareSemver(latestVersion, APP_VERSION) > 0;
+      return {
+        content: [
+          {
+            type: 'text',
+            text: updateAvailable
+              ? `Update available: v${latestVersion} (installed: v${APP_VERSION})`
+              : `Up to date (v${APP_VERSION})`,
+          },
+        ],
+        structuredContent: {
+          currentVersion: APP_VERSION,
+          latestVersion,
+          updateAvailable,
+          releaseUrl: rel.html_url || releasesUrl,
+          releaseName: rel.name || `v${latestVersion}`,
+          releaseNotes: String(rel.body || '').slice(0, 300),
+          message: updateAvailable
+            ? `Update available: v${latestVersion}`
+            : `Up to date (v${APP_VERSION})`,
+        },
+      };
+    } catch (err) {
+      return {
+        content: [{ type: 'text', text: `Update check failed: ${err?.message || err}` }],
+        structuredContent: {
+          currentVersion: APP_VERSION,
+          updateAvailable: false,
+          error: err?.message || String(err),
+          releaseUrl: releasesUrl,
+        },
+      };
+    } finally {
+      clearTimeout(timer);
+    }
   }
 );
 

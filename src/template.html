@@ -498,15 +498,21 @@
   <div class="wrap">
     <header class="header">
       <div>
-        <h1>Token Usage Dashboard</h1>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <h1>Token Usage Dashboard</h1>
+          <span id="versionBadge" class="badge mono">v1.0.1</span>
+        </div>
         <p id="subtitle" class="subtitle">Connecting to local Token Usage server...</p>
       </div>
       <div class="actions">
         <button id="refreshBtn" class="btn btn-primary">Refresh Live</button>
+        <button id="checkUpdateBtn" class="btn" title="Opt-in check against GitHub Releases">Check Updates</button>
         <button id="resetBtn" class="btn hidden">Reset Filters</button>
         <button id="exportCsvBtn" class="btn">Export CSV</button>
       </div>
     </header>
+
+    <div id="updateBanner" class="card hidden" style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;padding:11px 14px;font-size:12px;"></div>
 
     <div id="loadingBox" class="card empty-state">Scanning local Antigravity conversation databases and transcripts...</div>
 

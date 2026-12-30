@@ -141,6 +141,10 @@ function applyData(payload) {
   document.getElementById('legacyToggleLabel').textContent =
     `Include Legacy .pb Est. (${DATA.meta.legacyPbSessions} older chats)`;
 
+  if (payload.version) {
+    document.getElementById('versionBadge').textContent = `v${payload.version}`;
+  }
+
   document.getElementById('subtitle').textContent =
     `${minDay} to ${maxDay} · ${DATA.meta.exactSessions} exact sessions (${fmtInt(DATA.meta.uniqueExactCalls)} deduplicated calls) + ${DATA.meta.legacyPbSessions} legacy .pb chats`;
 
@@ -876,13 +880,92 @@ function initStaticControls(app) {
     }
   });
 
+  const checkUpdateBtn = document.getElementById('checkUpdateBtn');
+  checkUpdateBtn.addEventListener('click', async () => {
+    checkUpdateBtn.disabled = true;
+    checkUpdateBtn.textContent = 'Checking...';
+    const banner = document.getElementById('updateBanner');
+    try {
+      const res = await app.callServerTool({ name: 'check_for_updates', arguments: {} });
+      const info = res?.structuredContent || {};
+      const relUrl = info.releaseUrl || 'https://github.com/tawfeekkamel/antigravity-token-usage/releases';
+      const isWin = navigator.userAgent?.toLowerCase().includes('windows');
+      const pullCmd = isWin
+        ? 'git -C "$env:USERPROFILE\\.gemini\\config\\plugins\\token-usage" pull'
+        : 'git -C ~/.gemini/config/plugins/token-usage pull';
+
+      if (info.error) {
+        banner.style.borderColor = 'var(--warning)';
+        banner.innerHTML = `
+          <span>Could not check GitHub Releases: ${esc(info.error)}</span>
+          <div style="display:flex;gap:6px;align-items:center;">
+            <button id="openRelBtn" class="btn">Open Releases</button>
+            <button id="closeBannerBtn" class="btn">&times;</button>
+          </div>
+        `;
+      } else if (info.updateAvailable) {
+        banner.style.borderColor = 'var(--accent)';
+        banner.innerHTML = `
+          <div style="display:flex;flex-direction:column;gap:4px;min-width:0;">
+            <div><strong style="color:var(--accent);">Update available: v${esc(info.latestVersion)}</strong> <span class="label-muted">(installed: v${esc(info.currentVersion)})</span></div>
+            <div class="label-muted">Update with: <span class="mono" style="color:var(--fg-1);">${esc(pullCmd)}</span> then restart the MCP server or Antigravity.</div>
+          </div>
+          <div style="display:flex;gap:6px;align-items:center;flex-shrink:0;">
+            <button id="copyPullBtn" class="btn btn-primary">Copy Update Command</button>
+            <button id="openRelBtn" class="btn">View Release</button>
+            <button id="closeBannerBtn" class="btn">&times;</button>
+          </div>
+        `;
+      } else {
+        banner.style.borderColor = 'var(--success)';
+        banner.innerHTML = `
+          <div><strong style="color:var(--success);">Up to date</strong> <span class="label-muted">(v${esc(info.currentVersion || '1.0.1')} is the latest release)</span></div>
+          <div style="display:flex;gap:6px;align-items:center;">
+            <button id="openRelBtn" class="btn">Releases</button>
+            <button id="closeBannerBtn" class="btn">&times;</button>
+          </div>
+        `;
+      }
+      banner.classList.remove('hidden');
+
+      const copyPullBtn = document.getElementById('copyPullBtn');
+      if (copyPullBtn) {
+        copyPullBtn.addEventListener('click', () => {
+          navigator.clipboard?.writeText(pullCmd);
+          copyPullBtn.textContent = 'Copied!';
+          setTimeout(() => { copyPullBtn.textContent = 'Copy Update Command'; }, 1400);
+        });
+      }
+      const openRelBtn = document.getElementById('openRelBtn');
+      if (openRelBtn) {
+        const canOpen = Boolean(app.getHostCapabilities()?.openLinks);
+        if (!canOpen) {
+          openRelBtn.classList.add('hidden');
+        } else {
+          openRelBtn.addEventListener('click', () => app.openLink({ url: relUrl }));
+        }
+      }
+      document.getElementById('closeBannerBtn')?.addEventListener('click', () => {
+        banner.classList.add('hidden');
+      });
+    } catch (err) {
+      banner.style.borderColor = 'var(--warning)';
+      banner.innerHTML = `<span>Update check failed: ${esc(err?.message || err)}</span><button id="closeBannerBtn" class="btn">&times;</button>`;
+      banner.classList.remove('hidden');
+      document.getElementById('closeBannerBtn')?.addEventListener('click', () => banner.classList.add('hidden'));
+    } finally {
+      checkUpdateBtn.disabled = false;
+      checkUpdateBtn.textContent = 'Check Updates';
+    }
+  });
+
   window.addEventListener('resize', () => {
     if (DATA) renderTimeline(getFilteredBuckets(true, false));
   });
 }
 
 // Connect via MCP Apps SDK
-const app = new App({ name: 'Token Usage', version: '1.0.0' }, {});
+const app = new App({ name: 'Token Usage', version: '1.0.1' }, {});
 initStaticControls(app);
 
 // Register handlers BEFORE connecting so no notifications are missed
@@ -924,6 +1007,7 @@ async function boot() {
     const caps = app.getHostCapabilities();
     if (!caps?.serverTools) {
       document.getElementById('refreshBtn').classList.add('hidden');
+      document.getElementById('checkUpdateBtn').classList.add('hidden');
     } else {
       // Safety net: if the host didn't replay ontoolresult within 1.5s, pull data directly
       setTimeout(async () => {
