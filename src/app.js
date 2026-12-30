@@ -6,6 +6,9 @@ import {
 
 let DATA = null;
 let convById = {};
+let reloadCountdownTimer = null;
+let autoReloadNotifiedVersion = null;
+let triggerAutoReloadFn = null;
 
 const state = {
   range: 'all',
@@ -200,6 +203,20 @@ function applyData(payload) {
 
   if (payload.version) {
     document.getElementById('versionBadge').textContent = `v${payload.version}`;
+  }
+  if (
+    payload.reloadRequired &&
+    payload.diskVersion &&
+    autoReloadNotifiedVersion !== payload.diskVersion &&
+    typeof triggerAutoReloadFn === 'function'
+  ) {
+    autoReloadNotifiedVersion = payload.diskVersion;
+    triggerAutoReloadFn({
+      targetVersion: payload.diskVersion,
+      currentVersion: payload.version || '1.2.2',
+      titleHtml: `<strong style="color:var(--accent);">Update v${esc(payload.diskVersion)} is already installed on disk</strong> <span class="label-muted">(running v${esc(payload.version || '1.2.2')})</span>`,
+      releaseUrl: `${payload.repoUrl || 'https://github.com/tawfeekkamel/antigravity-token-usage'}/releases`,
+    });
   }
 
   document.getElementById('subtitle').textContent =
@@ -1120,6 +1137,145 @@ function initStaticControls(app) {
     }
   });
 
+  const wireBannerLinks = (banner, relUrl) => {
+    const openRelBtn = document.getElementById('openRelBtn');
+    if (openRelBtn) {
+      const canOpen = Boolean(app.getHostCapabilities()?.openLinks);
+      if (!canOpen) {
+        openRelBtn.classList.add('hidden');
+      } else {
+        openRelBtn.addEventListener('click', () => app.openLink({ url: relUrl }));
+      }
+    }
+    document.getElementById('closeBannerBtn')?.addEventListener('click', () => {
+      if (reloadCountdownTimer) {
+        clearInterval(reloadCountdownTimer);
+        reloadCountdownTimer = null;
+      }
+      banner.classList.add('hidden');
+    });
+  };
+
+  triggerAutoReloadFn = ({ targetVersion, currentVersion, titleHtml, releaseUrl }) => {
+    const banner = document.getElementById('updateBanner');
+    const relUrl = releaseUrl || 'https://github.com/tawfeekkamel/antigravity-token-usage/releases';
+    if (reloadCountdownTimer) {
+      clearInterval(reloadCountdownTimer);
+      reloadCountdownTimer = null;
+    }
+
+    let secondsLeft = 3;
+    banner.style.borderColor = 'var(--accent)';
+    banner.innerHTML = `
+      <div style="display:flex;flex-direction:column;gap:3px;min-width:0;">
+        <div>${titleHtml}</div>
+        <div id="reloadStatusMsg" class="label-muted">Restarting plugin server automatically in <strong>${secondsLeft}s</strong> to load v${esc(targetVersion)}...</div>
+      </div>
+      <div style="display:flex;gap:6px;align-items:center;flex-shrink:0;">
+        <button id="reloadNowBtn" class="btn btn-primary">Restart Now</button>
+        <button id="cancelReloadBtn" class="btn">Cancel</button>
+        <button id="openRelBtn" class="btn">Release Notes</button>
+        <button id="closeBannerBtn" class="btn">&times;</button>
+      </div>
+    `;
+    banner.classList.remove('hidden');
+    wireBannerLinks(banner, relUrl);
+
+    let reloading = false;
+    const performReload = async () => {
+      if (reloading) return;
+      reloading = true;
+      if (reloadCountdownTimer) {
+        clearInterval(reloadCountdownTimer);
+        reloadCountdownTimer = null;
+      }
+      const reloadNowBtn = document.getElementById('reloadNowBtn');
+      const cancelBtn = document.getElementById('cancelReloadBtn');
+      const msgEl = document.getElementById('reloadStatusMsg');
+      if (reloadNowBtn) {
+        reloadNowBtn.disabled = true;
+        reloadNowBtn.textContent = 'Restarting...';
+      }
+      if (cancelBtn) cancelBtn.disabled = true;
+      if (msgEl) msgEl.textContent = `Restarting plugin server to load v${targetVersion}...`;
+
+      try {
+        const res = await app.callServerTool({ name: 'reload_plugin', arguments: {} });
+        const rl = res?.structuredContent || {};
+        if (!rl.ok) {
+          throw new Error(rl.error || 'Server hot-reload unavailable');
+        }
+        const ver = rl.runningVersion || targetVersion || currentVersion;
+        document.getElementById('versionBadge').textContent = `v${ver}`;
+
+        // Refresh dashboard data from the newly reloaded server module
+        try {
+          const refRes = await app.callServerTool({ name: 'refresh_token_usage', arguments: {} });
+          if (refRes?.structuredContent?.convs) {
+            ingestData(refRes.structuredContent);
+          }
+        } catch {}
+
+        banner.style.borderColor = 'var(--success)';
+        const detail = rl.routerRestartRequired
+          ? 'New server tools were added — restart <strong>token-usage_token-usage</strong> in MCP Servers settings to expose them.'
+          : rl.uiChanged
+          ? 'Server reloaded live! Close and reopen the <strong>Token Usage</strong> tab to load the updated UI.'
+          : 'Plugin server restarted live — you are now running the latest version.';
+        banner.innerHTML = `
+          <div style="display:flex;flex-direction:column;gap:3px;min-width:0;">
+            <div><strong style="color:var(--success);">Loaded v${esc(ver)}!</strong></div>
+            <div class="label-muted">${detail}</div>
+          </div>
+          <div style="display:flex;gap:6px;align-items:center;flex-shrink:0;">
+            <button id="openRelBtn" class="btn">Release Notes</button>
+            <button id="closeBannerBtn" class="btn">&times;</button>
+          </div>
+        `;
+        wireBannerLinks(banner, relUrl);
+      } catch (err) {
+        banner.style.borderColor = 'var(--warning)';
+        banner.innerHTML = `
+          <div style="display:flex;flex-direction:column;gap:3px;min-width:0;">
+            <div><strong style="color:var(--warning);">v${esc(targetVersion)} is installed on disk</strong></div>
+            <div class="label-muted">Auto-restart isn't supported by the currently running server (${esc(err?.message || 'restart required')}). Restart <strong>token-usage_token-usage</strong> in MCP Servers settings (or reopen Antigravity) to finish activating.</div>
+          </div>
+          <div style="display:flex;gap:6px;align-items:center;flex-shrink:0;">
+            <button id="openRelBtn" class="btn">Release Notes</button>
+            <button id="closeBannerBtn" class="btn">&times;</button>
+          </div>
+        `;
+        wireBannerLinks(banner, relUrl);
+      }
+    };
+
+    document.getElementById('reloadNowBtn')?.addEventListener('click', performReload);
+    document.getElementById('cancelReloadBtn')?.addEventListener('click', () => {
+      if (reloadCountdownTimer) {
+        clearInterval(reloadCountdownTimer);
+        reloadCountdownTimer = null;
+      }
+      const msgEl = document.getElementById('reloadStatusMsg');
+      if (msgEl) {
+        msgEl.textContent = `Auto-restart cancelled. Click Restart Now anytime to load v${targetVersion}.`;
+      }
+      const cancelBtn = document.getElementById('cancelReloadBtn');
+      if (cancelBtn) cancelBtn.classList.add('hidden');
+    });
+
+    reloadCountdownTimer = setInterval(() => {
+      secondsLeft -= 1;
+      if (secondsLeft <= 0) {
+        performReload();
+      } else {
+        const msgEl = document.getElementById('reloadStatusMsg');
+        if (msgEl) {
+          msgEl.innerHTML = `Restarting plugin server automatically in <strong>${secondsLeft}s</strong> to load v${esc(targetVersion)}...`;
+        }
+      }
+    }, 1000);
+  };
+
   const checkUpdateBtn = document.getElementById('checkUpdateBtn');
   checkUpdateBtn.addEventListener('click', async () => {
     checkUpdateBtn.disabled = true;
@@ -1131,22 +1287,7 @@ function initStaticControls(app) {
       const relUrl = info.releaseUrl || 'https://github.com/tawfeekkamel/antigravity-token-usage/releases';
       const targetTag = info.latestVersion ? `v${info.latestVersion}` : '';
 
-      const wireCommonBannerBtns = () => {
-        const openRelBtn = document.getElementById('openRelBtn');
-        if (openRelBtn) {
-          const canOpen = Boolean(app.getHostCapabilities()?.openLinks);
-          if (!canOpen) {
-            openRelBtn.classList.add('hidden');
-          } else {
-            openRelBtn.addEventListener('click', () => app.openLink({ url: relUrl }));
-          }
-        }
-        document.getElementById('closeBannerBtn')?.addEventListener('click', () => {
-          banner.classList.add('hidden');
-        });
-      };
-
-      if (info.error) {
+      if (info.error && !info.reloadRequired) {
         banner.style.borderColor = 'var(--warning)';
         banner.innerHTML = `
           <span>Could not check GitHub Releases: ${esc(info.error)}</span>
@@ -1155,7 +1296,16 @@ function initStaticControls(app) {
             <button id="closeBannerBtn" class="btn">&times;</button>
           </div>
         `;
-        wireCommonBannerBtns();
+        wireBannerLinks(banner, relUrl);
+        banner.classList.remove('hidden');
+      } else if (info.reloadRequired) {
+        const pendingVer = info.pendingVersion || info.diskVersion || info.latestVersion || 'latest';
+        triggerAutoReloadFn({
+          targetVersion: pendingVer,
+          currentVersion: info.currentVersion || '1.2.2',
+          titleHtml: `<strong style="color:var(--accent);">Update v${esc(pendingVer)} is already installed</strong> <span class="label-muted">(running v${esc(info.currentVersion)})</span>`,
+          releaseUrl: relUrl,
+        });
       } else if (info.updateAvailable) {
         banner.style.borderColor = 'var(--accent)';
         banner.innerHTML = `
@@ -1169,7 +1319,8 @@ function initStaticControls(app) {
             <button id="closeBannerBtn" class="btn">&times;</button>
           </div>
         `;
-        wireCommonBannerBtns();
+        wireBannerLinks(banner, relUrl);
+        banner.classList.remove('hidden');
 
         const installBtn = document.getElementById('installUpdateBtn');
         installBtn.addEventListener('click', async () => {
@@ -1186,18 +1337,12 @@ function initStaticControls(app) {
             }
             const ver = up.installedVersion || info.latestVersion || 'latest';
             document.getElementById('versionBadge').textContent = `v${ver}`;
-            banner.style.borderColor = 'var(--success)';
-            banner.innerHTML = `
-              <div style="display:flex;flex-direction:column;gap:3px;min-width:0;">
-                <div><strong style="color:var(--success);">Updated to v${esc(ver)}!</strong> <span class="label-muted">(via ${esc(up.method || 'auto')})</span></div>
-                <div class="label-muted">Close and reopen <strong>Token Usage</strong> (or restart the MCP server in Settings) to load the new version.</div>
-              </div>
-              <div style="display:flex;gap:6px;align-items:center;flex-shrink:0;">
-                <button id="openRelBtn" class="btn">Release Notes</button>
-                <button id="closeBannerBtn" class="btn">&times;</button>
-              </div>
-            `;
-            wireCommonBannerBtns();
+            triggerAutoReloadFn({
+              targetVersion: ver,
+              currentVersion: info.currentVersion || '1.2.2',
+              titleHtml: `<strong style="color:var(--success);">Updated to v${esc(ver)}!</strong> <span class="label-muted">(via ${esc(up.method || 'auto')})</span>`,
+              releaseUrl: relUrl,
+            });
           } catch (upErr) {
             installBtn.disabled = false;
             installBtn.textContent = 'Retry Update';
@@ -1209,15 +1354,15 @@ function initStaticControls(app) {
       } else {
         banner.style.borderColor = 'var(--success)';
         banner.innerHTML = `
-          <div><strong style="color:var(--success);">Up to date</strong> <span class="label-muted">(v${esc(info.currentVersion || '1.2.1')} is the latest release)</span></div>
+          <div><strong style="color:var(--success);">Up to date</strong> <span class="label-muted">(v${esc(info.currentVersion || '1.2.2')} is the latest release)</span></div>
           <div style="display:flex;gap:6px;align-items:center;">
             <button id="openRelBtn" class="btn">Releases</button>
             <button id="closeBannerBtn" class="btn">&times;</button>
           </div>
         `;
-        wireCommonBannerBtns();
+        wireBannerLinks(banner, relUrl);
+        banner.classList.remove('hidden');
       }
-      banner.classList.remove('hidden');
     } catch (err) {
       banner.style.borderColor = 'var(--warning)';
       banner.innerHTML = `<span>Update check failed: ${esc(err?.message || err)}</span><button id="closeBannerBtn" class="btn">&times;</button>`;
@@ -1235,7 +1380,7 @@ function initStaticControls(app) {
 }
 
 // Connect via MCP Apps SDK
-const app = new App({ name: 'Token Usage', version: '1.2.1' }, {});
+const app = new App({ name: 'Token Usage', version: '1.2.2' }, {});
 initStaticControls(app);
 
 // Register handlers BEFORE connecting so no notifications are missed

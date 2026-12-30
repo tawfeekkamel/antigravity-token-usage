@@ -59,8 +59,8 @@ Antigravity automatically discovers plugins in `~/.gemini/config/plugins/`. If t
 ## Updating to a New Version
 
 1. Open **Token Usage** in Antigravity and click **Check Updates** in the top-right header.
-2. When a newer release is found, click **Update Now**—the plugin updates itself automatically (via `git pull --ff-only` if installed with git, or a single SHA-256-verified GitHub Release bundle asset if not).
-3. Close and reopen the **Token Usage** tab (or restart `token-usage_token-usage` in **MCP Servers** settings) to load the new version.
+2. When a newer release is found, click **Update Now**—the plugin updates itself automatically (via `git pull --ff-only` if installed with git, or a single SHA-256-verified GitHub Release bundle asset if not) and notifies you with a 3-second countdown before hot-reloading the server automatically (no manual MCP server restart needed).
+3. If the update also changed the dashboard UI, reopen the **Token Usage** tab to render the updated layout.
 
 ---
 
@@ -83,6 +83,7 @@ Antigravity automatically discovers plugins in `~/.gemini/config/plugins/`. If t
 | `refresh_token_usage` | App-only | Called by the dashboard's **Refresh Live** button to re-scan disk. |
 | `check_for_updates` | App-only | Opt-in check against GitHub Releases when you click **Check Updates**. |
 | `install_update` | App-only | Downloads and installs the latest release into the plugin folder when you click **Update Now**. |
+| `reload_plugin` | App-only | Hot-reloads the updated server module from disk without dropping the active MCP connection. |
 | `get_token_usage_summary` | Model | Returns concise token usage totals & top models directly in chat. |
 
 ---
