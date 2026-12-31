@@ -1061,7 +1061,7 @@
         <div style="min-width:0;">
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
             <h1>Token Usage Dashboard</h1>
-            <span id="versionBadge" class="badge mono">v1.4.1</span>
+            <span id="versionBadge" class="badge mono">v1.4.2</span>
           </div>
           <p id="subtitle" class="subtitle">Connecting to local Token Usage server...</p>
         </div>
@@ -1144,6 +1144,18 @@
             <span id="activeConvChip" class="chip hidden">
               <span id="activeConvLabel" style="max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"></span>
               <button id="clearConvBtn" title="Clear conversation filter">&times;</button>
+            </span>
+            <span id="activeSessionChip" class="chip hidden">
+              <span id="activeSessionLabel"></span>
+              <button id="clearSessionBtn" title="Clear session filter">&times;</button>
+            </span>
+            <span id="activeProjectChip" class="chip hidden">
+              <span id="activeProjectLabel" style="max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"></span>
+              <button id="clearProjectBtn" title="Clear project filter">&times;</button>
+            </span>
+            <span id="activeModelChip" class="chip hidden">
+              <span id="activeModelLabel" style="max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"></span>
+              <button id="clearModelBtn" title="Clear model filter">&times;</button>
             </span>
           </div>
         </div>

@@ -4,7 +4,7 @@ import {
   applyHostStyleVariables,
 } from '@modelcontextprotocol/ext-apps';
 import {
-  computeTokenCost,
+  computeBucketCost,
   resolveModelPricing,
   fmtUsd,
   MODEL_PRICING_RULES,
@@ -22,7 +22,12 @@ import {
 
 let DATA = null;
 let convById = {};
+let convByIdLower = {};
 let convCostMap = {};
+let lastScopedConvMap = new Map();
+let appRef = null;
+let serverPrefsHydrated = false;
+let savePrefsServerTimer = null;
 let reloadCountdownTimer = null;
 let autoReloadNotifiedVersion = null;
 let triggerAutoReloadFn = null;
@@ -72,23 +77,63 @@ function loadPrefs() {
   }
 }
 
+function serializePrefs() {
+  return {
+    face: state.face,
+    custom: state.custom,
+    pricing: state.pricing,
+    sharePrefs: {
+      handle: state.share.handle,
+      theme: state.share.theme,
+      aspect: state.share.aspect,
+    },
+  };
+}
+
+function hydratePrefs(prefs) {
+  if (!prefs || typeof prefs !== 'object') return;
+  if (['simple', 'customizable', 'detailed'].includes(prefs.face)) {
+    state.face = prefs.face;
+  }
+  if (prefs.custom && typeof prefs.custom === 'object') {
+    state.custom = {
+      ...DEFAULT_CUSTOM,
+      ...prefs.custom,
+      widgets: {
+        ...DEFAULT_CUSTOM.widgets,
+        ...(prefs.custom.widgets || {}),
+      },
+    };
+  }
+  if (prefs.pricing && typeof prefs.pricing === 'object') {
+    state.pricing = {
+      includeFallback: prefs.pricing.includeFallback !== false,
+      overrides:
+        prefs.pricing.overrides && typeof prefs.pricing.overrides === 'object'
+          ? { ...prefs.pricing.overrides }
+          : {},
+    };
+  }
+  if (prefs.sharePrefs && typeof prefs.sharePrefs === 'object') {
+    state.share.theme = prefs.sharePrefs.theme === 'light' ? 'light' : 'dark';
+    state.share.aspect = prefs.sharePrefs.aspect === 'square' ? 'square' : 'landscape';
+    state.share.handle =
+      typeof prefs.sharePrefs.handle === 'string' ? prefs.sharePrefs.handle.slice(0, 36) : '';
+  }
+}
+
 function savePrefs(showNotice = false) {
+  const payload = serializePrefs();
   try {
-    localStorage.setItem(
-      STORAGE_KEY,
-      JSON.stringify({
-        face: state.face,
-        custom: state.custom,
-        pricing: state.pricing,
-        sharePrefs: {
-          handle: state.share.handle,
-          theme: state.share.theme,
-          aspect: state.share.aspect,
-        },
-      })
-    );
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
   } catch {
-    // Sandboxed iframe storage may be unavailable — fail silently.
+    // Sandboxed iframe storage may be unavailable — persisted on server below.
+  }
+  if (appRef?.getHostCapabilities()?.serverTools) {
+    clearTimeout(savePrefsServerTimer);
+    savePrefsServerTimer = setTimeout(() => {
+      appRef.callServerTool({ name: 'save_preferences', arguments: { prefs: payload } }).catch(() => {});
+    }, 200);
   }
   if (showNotice) {
     const el = document.getElementById('savedNotice');
@@ -177,7 +222,7 @@ function rebuildConvCostMap() {
       };
       convCostMap[id] = entry;
     }
-    const ci = computeTokenCost(b[2], b[3], b[4], b[5], b[6], opts);
+    const ci = computeBucketCost(b, opts);
     entry.cost += ci.estimatedApiCost;
     entry.cacheSavings += ci.cacheSavings;
     entry.costWithoutCache += ci.costWithoutCache;
@@ -219,21 +264,32 @@ const prettyModel = (m) => {
 let allDays = [];
 let maxDay = '';
 let minDay = '';
+let localToday = '';
 let lastRenderWidth = 0;
 
+function getTodayLocal() {
+  const dt = new Date();
+  const y = dt.getFullYear();
+  const m = String(dt.getMonth() + 1).padStart(2, '0');
+  const d = String(dt.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
 function shiftDays(isoDate, delta) {
-  const dt = new Date(isoDate + 'T00:00:00Z');
-  dt.setUTCDate(dt.getUTCDate() + delta);
+  const [y, m, d] = isoDate.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, (m || 1) - 1, (d || 1) + delta));
   return dt.toISOString().slice(0, 10);
 }
 
 function dayInRange(day) {
   if (!day || day === 'unknown') return state.range === 'all';
   if (state.range === 'all') return true;
-  if (state.range === '7d') return day >= shiftDays(maxDay, -6);
-  if (state.range === '30d') return day >= shiftDays(maxDay, -29);
-  if (state.range === '2026-H2') return day >= '2026-06-01';
+  const anchor = localToday || getTodayLocal();
+  if (state.range === '7d') return day >= shiftDays(anchor, -6) && day <= anchor;
+  if (state.range === '30d') return day >= shiftDays(anchor, -29) && day <= anchor;
+  if (state.range === '2026-H2') return day >= '2026-06-01' && day <= '2026-12-31';
   if (state.range === 'legacy') return day < '2026-06-01';
+  if (/^\d{4}$/.test(state.range)) return day.startsWith(state.range);
   return day.startsWith(state.range);
 }
 
@@ -242,16 +298,35 @@ function matchesPeriod(day) {
   return Boolean(day && day.startsWith(state.selectedPeriod));
 }
 
-function matchesConvFocus(c) {
-  if (!state.conversationId) return true;
-  const target = state.conversationId.toLowerCase();
-  const id = (c[0] || '').toLowerCase();
-  const parentId = (c[13] || '').toLowerCase();
-  return id === target || parentId === target;
+function isConvOrDescendant(convId, targetId) {
+  if (!targetId) return true;
+  const target = targetId.toLowerCase();
+  let cur = (convId || '').toLowerCase();
+  const seen = new Set();
+  for (let depth = 0; depth < 12 && cur && !seen.has(cur); depth++) {
+    if (cur === target) return true;
+    seen.add(cur);
+    const parent = convByIdLower[cur]?.[13];
+    if (!parent) break;
+    cur = parent.toLowerCase();
+  }
+  return false;
 }
 
-// Bucket tuple: [0:convIdx, 1:day, 2:model, 3:in, 4:cr, 5:out, 6:think, 7:steps]
-// Conv tuple:   [0:id, 1:title, 2:sub, 3:first, 4:last, 5:steps, 6:in, 7:cr, 8:out, 9:think, 10:models, 11:isEst, 12:project, 13:parentId, 14?:uiSteps]
+function matchesConvFocus(c) {
+  if (!state.conversationId) return true;
+  return isConvOrDescendant(c[0], state.conversationId);
+}
+
+function matchesModelFilter(modelName) {
+  if (state.model === 'all') return true;
+  const m = (modelName || '').toLowerCase();
+  const target = state.model.toLowerCase();
+  return m === target;
+}
+
+// Bucket tuple: [0:convIdx, 1:day, 2:model, 3:in, 4:cr, 5:out, 6:think, 7:steps, 8?:in200k, 9?:cr200k, 10?:out200k, 11?:think200k, 12?:steps200k]
+// Conv tuple:   [0:id, 1:title, 2:sub, 3:first, 4:last, 5:steps, 6:in, 7:cr, 8:out, 9:think, 10:models, 11:isEst, 12:project, 13:directParentId, 14?:uiSteps]
 function getFilteredBuckets(opts = {}) {
   const { ignorePeriod = false, ignoreModel = false, ignoreProject = false, ignoreConv = false } = opts;
   if (!DATA) return [];
@@ -271,53 +346,119 @@ function getFilteredBuckets(opts = {}) {
     if (state.session === 'main' && c[2] === 1) continue;
     if (state.session === 'sub' && c[2] === 0) continue;
     if (!ignoreProject && projTarget && (c[12] || 'No Project / General').toLowerCase() !== projTarget) continue;
-    if (!ignoreModel && state.model !== 'all' && b[2] !== state.model) continue;
+    if (!ignoreModel && !matchesModelFilter(b[2])) continue;
     if (!ignoreConv && !matchesConvFocus(c)) continue;
     out.push(b);
   }
   return out;
 }
 
-function getFilteredConvs(ignoreConv = false, ignoreSearch = false) {
-  if (!DATA) return [];
-  const q = ignoreSearch ? '' : state.search.trim().toLowerCase();
-  const projTarget = state.project !== 'all' ? state.project.toLowerCase() : null;
+// Single-pass per-conversation aggregation directly from filtered buckets so Table, Simple Top Chats,
+// Detail Modal, KPI session counts, and CSV export ALWAYS match active filters 100%.
+function buildScopedConvs(scopedBuckets, applySearch = false) {
+  const byId = new Map();
+  const pOpts = pricingOpts();
+  const convs = DATA?.convs || [];
 
-  return DATA.convs.filter((c) => {
-    const [id, title, sub, first, last, , , , , , models, isEst, proj] = c;
-    if (!state.includeLegacy && isEst === 1) return false;
-    if (state.session === 'main' && sub === 1) return false;
-    if (state.session === 'sub' && sub === 0) return false;
-    if (projTarget && (proj || 'No Project / General').toLowerCase() !== projTarget) return false;
-    if (state.model !== 'all' && !models.includes(state.model)) return false;
-    if (!ignoreConv && !matchesConvFocus(c)) return false;
-    if (state.selectedPeriod) {
-      const p = state.selectedPeriod;
-      if (p.length === 7) {
-        const mf = (first || '').slice(0, 7);
-        const ml = (last || '').slice(0, 7);
-        if (!(mf <= p && ml >= p)) return false;
-      } else if (!(first <= p && last >= p)) {
-        return false;
-      }
-    } else if (state.range !== 'all') {
-      if (!dayInRange(last) && !dayInRange(first)) return false;
+  for (let i = 0; i < scopedBuckets.length; i++) {
+    const b = scopedBuckets[i];
+    const c = convs[b[0]];
+    if (!c) continue;
+    const id = c[0];
+    let entry = byId.get(id);
+    if (!entry) {
+      entry = {
+        conv: c,
+        id,
+        title: c[1],
+        sub: c[2],
+        isEst: c[11],
+        proj: c[12] || 'No Project / General',
+        parentId: c[13] || '',
+        uiSteps: c[14],
+        first: '',
+        last: '',
+        steps: 0,
+        inp: 0,
+        cr: 0,
+        out: 0,
+        think: 0,
+        total: 0,
+        cost: 0,
+        cacheSavings: 0,
+        costWithoutCache: 0,
+        uncachedCost: 0,
+        cacheReadCost: 0,
+        outputCost: 0,
+        thinkingCostShare: 0,
+        hasFallback: false,
+        unpricedTokens: 0,
+        modelTotals: {},
+        models: [],
+      };
+      byId.set(id, entry);
     }
+
+    const day = b[1];
+    const model = b[2];
+    const inp = b[3];
+    const cr = b[4];
+    const out = b[5];
+    const think = b[6];
+    const steps = b[7];
+    const tot = inp + cr + out;
+
+    entry.inp += inp;
+    entry.cr += cr;
+    entry.out += out;
+    entry.think += think;
+    entry.steps += steps;
+    entry.total += tot;
+    entry.modelTotals[model] = (entry.modelTotals[model] || 0) + tot;
+    if (day && day !== 'unknown') {
+      if (!entry.first || day < entry.first) entry.first = day;
+      if (!entry.last || day > entry.last) entry.last = day;
+    }
+
+    const ci = computeBucketCost(b, pOpts);
+    entry.cost += ci.estimatedApiCost;
+    entry.cacheSavings += ci.cacheSavings;
+    entry.costWithoutCache += ci.costWithoutCache;
+    entry.uncachedCost += ci.uncachedInputCost;
+    entry.cacheReadCost += ci.cacheReadCost;
+    entry.outputCost += ci.outputCost;
+    entry.thinkingCostShare += ci.thinkingCostShare;
+    if (ci.isFallback && !ci.unpriced) entry.hasFallback = true;
+    if (ci.unpriced) entry.unpricedTokens += tot;
+  }
+
+  const q = applySearch ? state.search.trim().toLowerCase() : '';
+  const result = [];
+  for (const entry of byId.values()) {
+    if (entry.steps <= 0) continue;
+    entry.models = Object.entries(entry.modelTotals)
+      .sort((a, b) => b[1] - a[1])
+      .map((x) => x[0]);
+    if (!entry.first) entry.first = entry.conv[3] || '';
+    if (!entry.last) entry.last = entry.conv[4] || '';
     if (
       q &&
-      !title.toLowerCase().includes(q) &&
-      !id.toLowerCase().includes(q) &&
-      !(proj || '').toLowerCase().includes(q)
+      !entry.title.toLowerCase().includes(q) &&
+      !entry.id.toLowerCase().includes(q) &&
+      !entry.proj.toLowerCase().includes(q) &&
+      !entry.models.some((m) => m.toLowerCase().includes(q))
     ) {
-      return false;
+      continue;
     }
-    return true;
-  });
+    result.push(entry);
+  }
+  return result;
 }
 
 // Single-pass summary aggregation (reused by KPIs, Cost & Savings, Orbital Dial, Composition, Thinking Share)
-function summarizeBuckets(buckets, convs) {
+function summarizeBuckets(buckets, scopedConvs) {
   let inp = 0, cr = 0, out = 0, think = 0, steps = 0;
+  let exactIn = 0, exactCr = 0, exactOut = 0, exactThink = 0;
   let exactTot = 0, estTot = 0, mainTok = 0, subTok = 0;
   let cost = 0, cacheSavings = 0, costWithoutCache = 0;
   let uncachedCost = 0, cacheReadCost = 0, outputCost = 0, thinkingCostShare = 0;
@@ -336,7 +477,7 @@ function summarizeBuckets(buckets, convs) {
     think += b[6];
     steps += b[7];
 
-    const ci = computeTokenCost(b[2], b[3], b[4], b[5], b[6], pOpts);
+    const ci = computeBucketCost(b, pOpts);
     cost += ci.estimatedApiCost;
     cacheSavings += ci.cacheSavings;
     costWithoutCache += ci.costWithoutCache;
@@ -357,8 +498,15 @@ function summarizeBuckets(buckets, convs) {
     }
 
     if (c) {
-      if (c[11] === 1) estTot += tot;
-      else exactTot += tot;
+      if (c[11] === 1) {
+        estTot += tot;
+      } else {
+        exactTot += tot;
+        exactIn += b[3];
+        exactCr += b[4];
+        exactOut += b[5];
+        exactThink += b[6];
+      }
       if (c[2] === 1) subTok += tot;
       else mainTok += tot;
       const p = c[12] || 'No Project / General';
@@ -367,8 +515,14 @@ function summarizeBuckets(buckets, convs) {
   }
   const totalIn = inp + cr;
   const total = totalIn + out;
-  const hitNum = totalIn > 0 ? (cr / totalIn) * 100 : 0;
-  const thinkNum = out > 0 ? (think / out) * 100 : 0;
+  // Compute Cache Hit % & Thinking % strictly on exact tokens when exact data exists (matches backend summarizeUsage)
+  const useExactRates = exactTot > 0;
+  const rIn = useExactRates ? exactIn : inp;
+  const rCr = useExactRates ? exactCr : cr;
+  const rOut = useExactRates ? exactOut : out;
+  const rThink = useExactRates ? exactThink : think;
+  const hitNum = rIn + rCr > 0 ? (rCr / (rIn + rCr)) * 100 : 0;
+  const thinkNum = rOut > 0 ? (rThink / rOut) * 100 : 0;
   const savingsPctNum = costWithoutCache > 0 ? (cacheSavings / costWithoutCache) * 100 : 0;
   let topProj = null;
   for (const [k, v] of Object.entries(projTotals)) {
@@ -379,8 +533,8 @@ function summarizeBuckets(buckets, convs) {
     if (!topCostModel || v > topCostModel[1]) topCostModel = [k, v];
   }
   let exactConvs = 0, estConvs = 0;
-  for (let i = 0; i < convs.length; i++) {
-    if (convs[i][11] === 1) estConvs++;
+  for (let i = 0; i < scopedConvs.length; i++) {
+    if (scopedConvs[i].isEst === 1) estConvs++;
     else exactConvs++;
   }
   return {
@@ -389,6 +543,10 @@ function summarizeBuckets(buckets, convs) {
     out,
     think,
     visibleOut: Math.max(0, out - think),
+    exactIn,
+    exactCr,
+    exactOut,
+    exactThink,
     steps,
     totalIn,
     total,
@@ -450,7 +608,7 @@ function groupTimeline(buckets, isMonthly) {
 }
 
 function groupProjects() {
-  const scoped = getFilteredBuckets({ ignoreProject: true, ignoreConv: true });
+  const scoped = getFilteredBuckets({ ignoreProject: true });
   const map = {};
   let grand = 0;
   const pOpts = pricingOpts();
@@ -478,7 +636,7 @@ function groupProjects() {
       map[p] = row;
     }
     const tot = b[3] + b[4] + b[5];
-    const ci = computeTokenCost(b[2], b[3], b[4], b[5], b[6], pOpts);
+    const ci = computeBucketCost(b, pOpts);
     row.inp += b[3];
     row.cr += b[4];
     row.out += b[5];
@@ -525,7 +683,7 @@ function groupModels() {
       map[m] = row;
     }
     const tot = b[3] + b[4] + b[5];
-    const ci = computeTokenCost(m, b[3], b[4], b[5], b[6], pOpts);
+    const ci = computeBucketCost(b, pOpts);
     row.inp += b[3];
     row.cr += b[4];
     row.out += b[5];
@@ -541,10 +699,33 @@ function groupModels() {
   };
 }
 
+function buildRangePills() {
+  const rp = document.getElementById('rangePills');
+  if (!rp) return;
+  const extraYears = getAvailableYears(DATA || { buckets: [] }).filter((y) => Number(y) >= 2027);
+  const ranges = [
+    { id: 'all', label: 'All Time' },
+    ...extraYears.map((y) => ({ id: y, label: y })),
+    { id: '2026-H2', label: "Jun–Dec '26 (Exact)" },
+    { id: 'legacy', label: "Nov '25–May '26 (Legacy)" },
+    { id: '30d', label: 'Last 30d' },
+    { id: '7d', label: 'Last 7d' },
+  ];
+  rp.innerHTML = ranges
+    .map((r) => `<button class="pill range-pill" data-range="${esc(r.id)}">${esc(r.label)}</button>`)
+    .join('');
+}
+
 function applyData(payload) {
   if (!payload || !Array.isArray(payload.buckets)) return;
   DATA = payload;
   convById = Object.fromEntries(DATA.convs.map((c) => [c[0], c]));
+  convByIdLower = Object.fromEntries(DATA.convs.map((c) => [(c[0] || '').toLowerCase(), c]));
+
+  if (!serverPrefsHydrated && payload.savedPrefs && Object.keys(payload.savedPrefs).length > 0) {
+    hydratePrefs(payload.savedPrefs);
+    serverPrefsHydrated = true;
+  }
   rebuildConvCostMap();
 
   if (payload.initialFilters) {
@@ -558,8 +739,10 @@ function applyData(payload) {
   }
 
   allDays = [...new Set(DATA.buckets.map((b) => b[1]).filter((d) => d && d !== 'unknown'))].sort();
-  maxDay = allDays[allDays.length - 1] || new Date().toISOString().slice(0, 10);
+  localToday = DATA.meta?.localToday || getTodayLocal();
+  maxDay = allDays[allDays.length - 1] || localToday;
   minDay = allDays[0] || '';
+  buildRangePills();
 
   const ps = document.getElementById('projectSelect');
   const projTotals = {};
@@ -587,6 +770,16 @@ function applyData(payload) {
     '<option value="all">All Models</option>' +
     sortedModels.map((m) => `<option value="${esc(m)}">${esc(prettyModel(m))}</option>`).join('');
 
+  if (state.model !== 'all') {
+    const exactMatch = sortedModels.find((m) => m.toLowerCase() === state.model.toLowerCase());
+    if (exactMatch) {
+      state.model = exactMatch;
+    } else {
+      const subMatch = sortedModels.find((m) => m.toLowerCase().includes(state.model.toLowerCase()));
+      if (subMatch) state.model = subMatch;
+    }
+  }
+
   document.getElementById('legacyToggle').checked = state.includeLegacy;
   document.getElementById('legacyToggleLabel').textContent =
     `Include Legacy .pb Est. (${DATA.meta.legacyPbSessions})`;
@@ -603,8 +796,8 @@ function applyData(payload) {
     autoReloadNotifiedVersion = payload.diskVersion;
     triggerAutoReloadFn({
       targetVersion: payload.diskVersion,
-      currentVersion: payload.version || '1.4.1',
-      titleHtml: `<strong style="color:var(--accent);">Update v${esc(payload.diskVersion)} is already installed on disk</strong> <span class="label-muted">(running v${esc(payload.version || '1.4.1')})</span>`,
+      currentVersion: payload.version || '1.4.2',
+      titleHtml: `<strong style="color:var(--accent);">Update v${esc(payload.diskVersion)} is already installed on disk</strong> <span class="label-muted">(running v${esc(payload.version || '1.4.2')})</span>`,
       releaseUrl: `${payload.repoUrl || 'https://github.com/tawfeekkamel/antigravity-token-usage'}/releases`,
     });
   }
@@ -697,6 +890,32 @@ function updateControls() {
       `Chat: ${c ? c[1] : state.conversationId.slice(0, 8)}`;
   } else {
     cChip.classList.add('hidden');
+  }
+
+  // Surface active sub-row filters as clearable chips whenever their controls are hidden (prevents stuck hidden filters!)
+  const sChip = document.getElementById('activeSessionChip');
+  if (state.session !== 'all' && !isDetailed) {
+    sChip.classList.remove('hidden');
+    document.getElementById('activeSessionLabel').textContent =
+      `Sessions: ${state.session === 'main' ? 'Main' : 'Subagents'}`;
+  } else {
+    sChip.classList.add('hidden');
+  }
+
+  const pChip = document.getElementById('activeProjectChip');
+  if (state.project !== 'all' && isSimple) {
+    pChip.classList.remove('hidden');
+    document.getElementById('activeProjectLabel').textContent = `Project: ${state.project}`;
+  } else {
+    pChip.classList.add('hidden');
+  }
+
+  const mChip = document.getElementById('activeModelChip');
+  if (state.model !== 'all' && isSimple) {
+    mChip.classList.remove('hidden');
+    document.getElementById('activeModelLabel').textContent = `Model: ${prettyModel(state.model)}`;
+  } else {
+    mChip.classList.add('hidden');
   }
 
   if (isCustom) {
@@ -945,7 +1164,7 @@ function renderTimelineInto(container, grouped, opts = {}) {
               ? ' <span style="color:var(--fg-3)">(Exact + Est.)</span>'
               : '';
         tooltip.innerHTML = `
-          <div style="font-weight:600;">${r.key}${note}</div>
+          <div style="font-weight:600;">${esc(r.key)}${note}</div>
           <div class="tooltip-grid tnum">
             <span class="label-muted">Total:</span><span class="r" style="font-weight:600;">${fmtCompact(tot)}</span>
             <span class="label-muted">Cache Read:</span><span class="r" style="color:var(--c1);">${fmtCompact(r.cr)} (${hit}%)</span>
@@ -991,12 +1210,12 @@ function renderTimelineInto(container, grouped, opts = {}) {
         const isEst = r.estTot > 0 && r.exactTot === 0;
         const shortLbl = isMonthly ? r.key.slice(2) : r.key.slice(5);
         return `
-          <g class="period-bar bar-hover" data-key="${r.key}">
+          <g class="period-bar bar-hover" data-key="${esc(r.key)}">
             <rect x="${x}" y="${y}" width="${cellW}" height="${cellH}" rx="7"
               fill="var(--c1)" fill-opacity="${alpha}"
               stroke="${isSel ? 'var(--accent)' : isEst ? 'var(--warning)' : 'var(--bd-2)'}"
               stroke-width="${isSel ? '2' : '1'}" ${isEst ? 'stroke-dasharray="3 2"' : ''} />
-            <text x="${x + cellW / 2}" y="${y + 15}" text-anchor="middle" font-size="10.5" fill="var(--fg-1)" class="mono">${shortLbl}</text>
+            <text x="${x + cellW / 2}" y="${y + 15}" text-anchor="middle" font-size="10.5" fill="var(--fg-1)" class="mono">${esc(shortLbl)}</text>
             <text x="${x + cellW / 2}" y="${y + 30}" text-anchor="middle" font-size="10.5" font-weight="600" fill="var(--fg-1)" class="tnum">${mode === 'steps' ? fmtInt(v) : fmtCompact(v)}</text>
           </g>
         `;
@@ -1106,10 +1325,10 @@ function renderTimelineInto(container, grouped, opts = {}) {
         const showLbl = i % labelStep === 0 || i === rows.length - 1;
         const lblText = isMonthly ? r.key.slice(2) : r.key.slice(5);
         return `
-          <g class="period-bar bar-hover" data-key="${r.key}">
+          <g class="period-bar bar-hover" data-key="${esc(r.key)}">
             <rect x="${(cx - slotW / 2).toFixed(1)}" y="${padT}" width="${slotW.toFixed(1)}" height="${plotH}" fill="transparent" />
             ${isSel ? `<line x1="${cx.toFixed(1)}" y1="${padT}" x2="${cx.toFixed(1)}" y2="${baseY}" stroke="var(--accent)" stroke-width="1.8" stroke-dasharray="3 2" />` : ''}
-            ${showLbl ? `<text x="${cx.toFixed(1)}" y="${baseY + 20}" text-anchor="middle" font-size="11.5" fill="${isSel ? 'var(--fg-1)' : 'var(--fg-3)'}" font-weight="${isSel ? '600' : '400'}">${lblText}</text>` : ''}
+            ${showLbl ? `<text x="${cx.toFixed(1)}" y="${baseY + 20}" text-anchor="middle" font-size="11.5" fill="${isSel ? 'var(--fg-1)' : 'var(--fg-3)'}" font-weight="${isSel ? '600' : '400'}">${esc(lblText)}</text>` : ''}
           </g>
         `;
       })
@@ -1172,7 +1391,7 @@ function renderTimelineInto(container, grouped, opts = {}) {
         : '';
 
       return `
-        <g class="period-bar bar-hover" data-key="${r.key}" opacity="${op}">
+        <g class="period-bar bar-hover" data-key="${esc(r.key)}" opacity="${op}">
           <rect x="${padL + i * slotW}" y="${padT}" width="${slotW}" height="${plotH}" fill="transparent" />
           ${rects}
           ${outline}
@@ -1549,13 +1768,11 @@ function renderConvRowsHtml(visible) {
     return '<tr><td colspan="10" class="empty-state">No conversations match your filters.</td></tr>';
   }
   return visible
-    .map((c) => {
-      const [id, title, sub, , last, steps, inp, cr, out, , models, isEst, proj] = c;
-      const tot = inp + cr + out;
-      const cc = convCostMap[id];
+    .map((sc) => {
+      const { id, title, sub, last, steps, inp, cr, out, total, models, isEst, proj, cost, unpricedTokens } = sc;
       const t = isEst ? '~' : '';
       const isFocused = state.conversationId === id;
-      const costLbl = cc ? (cc.cost > 0 ? `~${fmtUsd(cc.cost, true)}` : cc.unpricedTokens > 0 ? 'unpriced' : '$0.00') : '$0.00';
+      const costLbl = cost > 0 ? `~${fmtUsd(cost, true)}` : unpricedTokens > 0 ? 'unpriced' : '$0.00';
       return `
         <tr data-id="${esc(id)}">
           <td>
@@ -1574,7 +1791,7 @@ function renderConvRowsHtml(visible) {
           <td class="num tnum" style="color:var(--c2);">${t}${fmtCompact(inp)}</td>
           <td class="num tnum" style="color:var(--c1);">${t}${fmtCompact(cr)}</td>
           <td class="num tnum" style="color:var(--c3);">${t}${fmtCompact(out)}</td>
-          <td class="num tnum" style="font-weight:600;">${t}${fmtCompact(tot)}</td>
+          <td class="num tnum" style="font-weight:600;">${t}${fmtCompact(total)}</td>
           <td class="num tnum" style="color:var(--c5);" title="Est. API-equiv. value">${costLbl}</td>
           <td class="num">
             <button class="btn focus-conv-btn ${isFocused ? 'btn-primary' : ''}" data-focus-id="${esc(id)}" style="padding:3px 8px;">${isFocused ? 'Focused' : 'Focus'}</button>
@@ -1607,21 +1824,24 @@ function wireConvTable(tbody) {
     });
   });
   tbody.querySelectorAll('tr[data-id]').forEach((tr) => {
-    tr.addEventListener('click', () => openDetailModal(convById[tr.dataset.id]));
+    tr.addEventListener('click', () => {
+      const id = tr.dataset.id;
+      openDetailModal(lastScopedConvMap.get(id) || convById[id]);
+    });
   });
 }
 
 function sortConvs(list) {
   return list.sort((a, b) => {
     switch (state.sort) {
-      case 'cost': return (convCostMap[b[0]]?.cost || 0) - (convCostMap[a[0]]?.cost || 0);
-      case 'uncached': return b[6] - a[6];
-      case 'cache': return b[7] - a[7];
-      case 'output': return b[8] - a[8];
-      case 'steps': return b[5] - a[5];
-      case 'recent': return (b[4] || '').localeCompare(a[4] || '');
-      case 'oldest': return (a[3] || '9999').localeCompare(b[3] || '9999');
-      default: return b[6] + b[7] + b[8] - (a[6] + a[7] + a[8]);
+      case 'cost': return b.cost - a.cost;
+      case 'uncached': return b.inp - a.inp;
+      case 'cache': return b.cr - a.cr;
+      case 'output': return b.out - a.out;
+      case 'steps': return b.steps - a.steps;
+      case 'recent': return (b.last || '').localeCompare(a.last || '');
+      case 'oldest': return (a.first || '9999').localeCompare(b.first || '9999');
+      default: return b.total - a.total;
     }
   });
 }
@@ -1702,16 +1922,15 @@ function renderSimpleFace(summary, timelineGrouped, convs) {
     compact: true,
   });
 
-  const topChats = [...convs].sort((a, b) => b[6] + b[7] + b[8] - (a[6] + a[7] + a[8])).slice(0, 5);
+  const topChats = [...convs].sort((a, b) => b.total - a.total).slice(0, 5);
   document.getElementById('simpleChatCount').textContent = `${convs.length} matching`;
   const chatWrap = document.getElementById('simpleTopChats');
   if (!topChats.length) {
     chatWrap.innerHTML = '<div class="empty-state">No conversations in this filter window.</div>';
   } else {
     chatWrap.innerHTML = topChats
-      .map((c) => {
-        const [id, title, sub, , last, , inp, cr, out, , , isEst, proj] = c;
-        const tot = inp + cr + out;
+      .map((sc) => {
+        const { id, title, sub, last, total, isEst, proj } = sc;
         const isFocused = state.conversationId === id;
         return `
           <div class="simple-chat-row" data-id="${esc(id)}">
@@ -1724,7 +1943,7 @@ function renderSimpleFace(summary, timelineGrouped, convs) {
               <div class="conv-meta">${esc(proj || 'No Project / General')} · ${esc(last || '—')}</div>
             </div>
             <div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">
-              <span class="tnum" style="font-weight:600;">${isEst ? '~' : ''}${fmtCompact(tot)}</span>
+              <span class="tnum" style="font-weight:600;">${isEst ? '~' : ''}${fmtCompact(total)}</span>
               <button class="btn focus-conv-btn ${isFocused ? 'btn-primary' : ''}" data-focus-id="${esc(id)}" style="padding:3px 8px;">${isFocused ? 'Focused' : 'Focus'}</button>
             </div>
           </div>
@@ -1743,7 +1962,10 @@ function renderSimpleFace(summary, timelineGrouped, convs) {
       });
     });
     chatWrap.querySelectorAll('.simple-chat-row[data-id]').forEach((row) => {
-      row.addEventListener('click', () => openDetailModal(convById[row.dataset.id]));
+      row.addEventListener('click', () => {
+        const id = row.dataset.id;
+        openDetailModal(lastScopedConvMap.get(id) || convById[id]);
+      });
     });
   }
 }
@@ -2026,7 +2248,8 @@ function renderDetailedFace(summary, timelineGrouped, convs) {
 }
 
 function renderDetailedConversations(preFiltered) {
-  const filtered = sortConvs([...(preFiltered || getFilteredConvs(false))]);
+  const base = preFiltered || buildScopedConvs(getFilteredBuckets(), true);
+  const filtered = sortConvs([...base]);
   const limit = state.showAllConvs ? filtered.length : 30;
   const visible = filtered.slice(0, limit);
   document.getElementById('convCountSubtitle').textContent =
@@ -2054,30 +2277,45 @@ function moveTooltip(e) {
   tooltip.style.top = Math.max(8, y) + 'px';
 }
 
-function openDetailModal(c) {
-  if (!c) return;
-  const [id, title, sub, first, last, steps, inp, cr, out, think, models, isEst, proj, parentId, uiSteps] = c;
+function openDetailModal(entry) {
+  if (!entry) return;
+  const isScopedObj = !Array.isArray(entry);
+  const c = isScopedObj ? entry.conv : entry;
+  const [id, title, sub, lifeFirst, lifeLast, lifeSteps, lifeIn, lifeCr, lifeOut, lifeThink, lifeModels, isEst, proj, parentId, uiSteps] = c;
+  const first = isScopedObj ? entry.first : lifeFirst;
+  const last = isScopedObj ? entry.last : lifeLast;
+  const steps = isScopedObj ? entry.steps : lifeSteps;
+  const inp = isScopedObj ? entry.inp : lifeIn;
+  const cr = isScopedObj ? entry.cr : lifeCr;
+  const out = isScopedObj ? entry.out : lifeOut;
+  const think = isScopedObj ? entry.think : lifeThink;
+  const models = isScopedObj ? entry.models : lifeModels;
   const totalIn = inp + cr;
   const tot = totalIn + out;
+  const lifeTot = lifeIn + lifeCr + lifeOut;
+  const isFilteredSlice = isScopedObj && (tot < lifeTot || steps < lifeSteps);
   const hit = totalIn > 0 ? ((cr / totalIn) * 100).toFixed(1) : '0.0';
   const t = isEst ? '~' : '';
   const isFocused = state.conversationId === id;
-  const cc = convCostMap[id] || {
-    cost: 0,
-    cacheSavings: 0,
-    costWithoutCache: 0,
-    uncachedCost: 0,
-    cacheReadCost: 0,
-    outputCost: 0,
-    thinkingCostShare: 0,
-    hasFallback: false,
-    unpricedTokens: 0,
-  };
+  const cc = isScopedObj
+    ? entry
+    : convCostMap[id] || {
+        cost: 0,
+        cacheSavings: 0,
+        costWithoutCache: 0,
+        uncachedCost: 0,
+        cacheReadCost: 0,
+        outputCost: 0,
+        thinkingCostShare: 0,
+        hasFallback: false,
+        unpricedTokens: 0,
+      };
   const savePct = cc.costWithoutCache > 0 ? ((cc.cacheSavings / cc.costWithoutCache) * 100).toFixed(1) : '0.0';
 
   document.getElementById('modalBadges').innerHTML = `
     <span class="badge">${sub ? 'Subagent Session' : 'Main Conversation'}</span>
     <span class="badge">${esc(proj || 'No Project / General')}</span>
+    ${isFilteredSlice ? '<span class="badge badge-accent">Filtered View</span>' : ''}
     ${isEst
       ? `<span class="badge badge-warn">Legacy .pb Estimate (${fmtInt(uiSteps || 0)} UI steps)</span>`
       : '<span class="badge badge-ok">Exact Log</span>'}
@@ -2088,6 +2326,7 @@ function openDetailModal(c) {
       <button id="modalFocusChatBtn" class="btn btn-primary">${isFocused ? 'Unfocus This Chat' : 'Focus Dashboard on This Chat'}</button>
       <button id="modalFilterProjBtn" class="btn">Filter by Project: ${esc(proj || 'No Project / General')}</button>
     </div>
+    ${isFilteredSlice ? `<div class="modal-box" style="border-color:var(--accent);color:var(--fg-2);">Showing tokens matching your active dashboard filters. Lifetime total for this chat: <strong class="tnum">${t}${fmtInt(lifeTot)}</strong> tokens across <strong class="tnum">${t}${fmtInt(lifeSteps)}</strong> calls (${esc(lifeFirst === lifeLast ? lifeFirst : `${lifeFirst} → ${lifeLast}`)}).</div>` : ''}
     ${isEst ? `<div class="modal-box" style="border-color:var(--warning);color:var(--fg-2);">Encrypted pre-June-2026 <span class="mono">.pb</span> chat. Estimated at ~${fmtInt(DATA.meta.calibTokensPerUiStep)} tokens/UI step across its ${fmtInt(uiSteps || 0)} recorded steps.</div>` : ''}
     <div class="modal-grid tnum">
       <div class="modal-box"><div class="label-muted">Total Tokens</div><div style="font-size:16px;font-weight:700;margin-top:2px;">${t}${fmtInt(tot)}</div></div>
@@ -2143,7 +2382,7 @@ function openDetailModal(c) {
 }
 
 async function exportCsv(app) {
-  const rows = getFilteredConvs(false);
+  const rows = sortConvs(buildScopedConvs(getFilteredBuckets(), state.face === 'detailed'));
   const header = [
     'conversation_id',
     'project',
@@ -2162,35 +2401,38 @@ async function exportCsv(app) {
     'models',
     'title',
   ];
-  const q = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const safeCell = (v, isNum = false) => {
+    let s = String(v ?? '');
+    if (!isNum && /^[=+\-@\t\r]/.test(s)) {
+      s = `'${s}`;
+    }
+    return `"${s.replace(/"/g, '""')}"`;
+  };
   const lines = [
     header.join(','),
-    ...rows.map((c) => {
-      const cc = convCostMap[c[0]] || { cost: 0, cacheSavings: 0 };
-      return [
-        c[0],
-        c[12] || 'No Project / General',
-        c[11] ? 'legacy_pb_estimated' : 'exact',
-        c[2] ? 'subagent' : 'main',
-        c[3],
-        c[4],
-        c[5],
-        c[6],
-        c[7],
-        c[8],
-        c[9],
-        c[6] + c[7] + c[8],
-        cc.cost.toFixed(4),
-        cc.cacheSavings.toFixed(4),
-        c[10].join('; '),
-        c[1],
-      ]
-        .map(q)
-        .join(',');
-    }),
+    ...rows.map((sc) =>
+      [
+        safeCell(sc.id),
+        safeCell(sc.proj || 'No Project / General'),
+        safeCell(sc.isEst ? 'legacy_pb_estimated' : 'exact'),
+        safeCell(sc.sub ? 'subagent' : 'main'),
+        safeCell(sc.first),
+        safeCell(sc.last),
+        safeCell(sc.steps, true),
+        safeCell(sc.inp, true),
+        safeCell(sc.cr, true),
+        safeCell(sc.out, true),
+        safeCell(sc.think, true),
+        safeCell(sc.total, true),
+        safeCell(sc.cost.toFixed(4), true),
+        safeCell(sc.cacheSavings.toFixed(4), true),
+        safeCell(sc.models.join('; ')),
+        safeCell(sc.title),
+      ].join(',')
+    ),
   ];
   const csvText = lines.join('\n');
-  const filename = `antigravity-token-usage-${new Date().toISOString().slice(0, 10)}.csv`;
+  const filename = `antigravity-token-usage-${getTodayLocal()}.csv`;
 
   // Prefer native local MCP file save (sandboxed iframes often block <a download>)
   if (app?.getHostCapabilities()?.serverTools) {
@@ -2300,6 +2542,7 @@ function openPricingModal() {
               <th class="num">Input</th>
               <th class="num">Cache Read</th>
               <th class="num">Output</th>
+              <th class="num">&gt;200K Tier</th>
               <th>Note</th>
             </tr>
           </thead>
@@ -2312,6 +2555,7 @@ function openPricingModal() {
                   <td class="num">$${r.inputPer1M.toFixed(2)}</td>
                   <td class="num" style="color:var(--c1);">$${r.cacheReadPer1M.toFixed(3)}</td>
                   <td class="num">$${r.outputPer1M.toFixed(2)}</td>
+                  <td class="num" style="color:var(--fg-2);">${r.longCtx ? `$${r.longCtx.inputPer1M.toFixed(2)} / $${r.longCtx.outputPer1M.toFixed(2)}` : 'Flat'}</td>
                   <td class="label-muted">${esc(r.sourceNote)}</td>
                 </tr>
               `
@@ -2380,6 +2624,7 @@ function getActiveScopeLabel() {
   if (state.range === '30d') return 'Last 30 Days';
   if (state.range === '2026-H2') return "Jun–Dec '26";
   if (state.range === 'legacy') return 'Legacy Period';
+  if (/^\d{4}$/.test(state.range)) return state.range;
   return 'All Time';
 }
 
@@ -2524,21 +2769,24 @@ function render() {
 
   const scoped = getFilteredBuckets();
   const timelineBuckets = getFilteredBuckets({ ignorePeriod: true });
-  const convs = getFilteredConvs(false, state.face !== 'detailed');
-  const summary = summarizeBuckets(scoped, convs);
+  const scopedConvsAll = buildScopedConvs(scoped, false);
+  lastScopedConvMap = new Map(scopedConvsAll.map((sc) => [sc.id, sc]));
+  const convsForView = state.face === 'detailed' ? buildScopedConvs(scoped, true) : scopedConvsAll;
+  const summary = summarizeBuckets(scoped, scopedConvsAll);
   const timelineGrouped = groupTimeline(timelineBuckets, state.granularity === 'month');
 
   if (state.face === 'simple') {
-    renderSimpleFace(summary, timelineGrouped, convs);
+    renderSimpleFace(summary, timelineGrouped, scopedConvsAll);
   } else if (state.face === 'customizable') {
-    renderCustomizableFace(summary, timelineGrouped, convs);
+    renderCustomizableFace(summary, timelineGrouped, scopedConvsAll);
   } else {
-    renderDetailedFace(summary, timelineGrouped, convs);
+    renderDetailedFace(summary, timelineGrouped, convsForView);
   }
   lastRenderWidth = window.innerWidth;
 }
 
 function initStaticControls(app) {
+  appRef = app;
   // 3-Face Mode Switcher
   document.getElementById('modeSwitcher').addEventListener('click', (e) => {
     const btn = e.target.closest('[data-face]');
@@ -2618,15 +2866,8 @@ function initStaticControls(app) {
   });
 
   // Global Filter Controls
-  const ranges = [
-    { id: 'all', label: 'All Time' },
-    { id: '2026-H2', label: "Jun–Dec '26 (Exact)" },
-    { id: 'legacy', label: "Nov '25–May '26 (Legacy)" },
-    { id: '30d', label: 'Last 30d' },
-    { id: '7d', label: 'Last 7d' },
-  ];
+  buildRangePills();
   const rp = document.getElementById('rangePills');
-  rp.innerHTML = ranges.map((r) => `<button class="pill range-pill" data-range="${r.id}">${r.label}</button>`).join('');
   rp.addEventListener('click', (e) => {
     const btn = e.target.closest('[data-range]');
     if (!btn) return;
@@ -2740,6 +2981,19 @@ function initStaticControls(app) {
   document.getElementById('clearConvBtn').addEventListener('click', () => {
     state.conversationId = null;
     state.granularity = state.range === '7d' || state.range === '30d' ? 'day' : 'month';
+    render();
+  });
+  document.getElementById('clearSessionBtn').addEventListener('click', () => {
+    state.session = 'all';
+    render();
+  });
+  document.getElementById('clearProjectBtn').addEventListener('click', () => {
+    state.project = 'all';
+    state.showAllConvs = false;
+    render();
+  });
+  document.getElementById('clearModelBtn').addEventListener('click', () => {
+    state.model = 'all';
     render();
   });
   document.getElementById('toggleAllProjectsBtn').addEventListener('click', () => {
@@ -3139,7 +3393,7 @@ function initStaticControls(app) {
         const pendingVer = info.pendingVersion || info.diskVersion || info.latestVersion || 'latest';
         triggerAutoReloadFn({
           targetVersion: pendingVer,
-          currentVersion: info.currentVersion || '1.4.1',
+          currentVersion: info.currentVersion || '1.4.2',
           titleHtml: `<strong style="color:var(--accent);">Update v${esc(pendingVer)} is already installed</strong> <span class="label-muted">(running v${esc(info.currentVersion)})</span>`,
           releaseUrl: relUrl,
         });
@@ -3174,7 +3428,7 @@ function initStaticControls(app) {
             document.getElementById('versionBadge').textContent = `v${ver}`;
             triggerAutoReloadFn({
               targetVersion: ver,
-              currentVersion: info.currentVersion || '1.4.1',
+              currentVersion: info.currentVersion || '1.4.2',
               titleHtml: `<strong style="color:var(--success);">Updated to v${esc(ver)}!</strong> <span class="label-muted">(via ${esc(up.method || 'auto')})</span>`,
               releaseUrl: relUrl,
             });
@@ -3189,7 +3443,7 @@ function initStaticControls(app) {
       } else {
         banner.style.borderColor = 'var(--success)';
         banner.innerHTML = `
-          <div><strong style="color:var(--success);">Up to date</strong> <span class="label-muted">(v${esc(info.currentVersion || '1.4.1')} is the latest release)</span></div>
+          <div><strong style="color:var(--success);">Up to date</strong> <span class="label-muted">(v${esc(info.currentVersion || '1.4.2')} is the latest release)</span></div>
           <div style="display:flex;gap:6px;align-items:center;">
             <button id="openRelBtn" class="btn">Releases</button>
             <button id="closeBannerBtn" class="btn">&times;</button>
@@ -3252,7 +3506,7 @@ function setLoadingState(message, isError = false) {
 }
 
 // Connect via MCP Apps SDK
-const app = new App({ name: 'Token Usage', version: '1.4.1' }, {});
+const app = new App({ name: 'Token Usage', version: '1.4.2' }, {});
 initStaticControls(app);
 
 app.ontoolinput = () => {

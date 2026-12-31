@@ -5,3 +5,4 @@ Thumbs.db
 *.json.bak
 release/
 contextr.md
+.launch-kit/

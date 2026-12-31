@@ -19,8 +19,101 @@ const PLUGIN_ROOT = fs.existsSync(path.join(__dirname, 'plugin.json'))
   ? __dirname
   : path.resolve(__dirname, '..');
 
-export const APP_VERSION = '1.4.1';
-export const ROUTER_API_VERSION = 2;
+export const APP_VERSION = '1.4.2';
+export const ROUTER_API_VERSION = 3;
+
+const PLUGIN_DATA_DIR =
+  process.env.PLUGIN_DATA ||
+  path.join(os.homedir(), '.gemini', 'antigravity', 'plugin_data', 'token-usage');
+const PREFS_PATH = path.join(PLUGIN_DATA_DIR, 'prefs.json');
+const MAX_PREFS_BYTES = 64 * 1024;
+
+function sanitizePrefs(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out = {};
+  if (['simple', 'customizable', 'detailed'].includes(raw.face)) out.face = raw.face;
+  if (raw.custom && typeof raw.custom === 'object' && !Array.isArray(raw.custom)) {
+    out.custom = raw.custom;
+  }
+  if (raw.pricing && typeof raw.pricing === 'object' && !Array.isArray(raw.pricing)) {
+    const cleanOverrides = {};
+    if (raw.pricing.overrides && typeof raw.pricing.overrides === 'object' && !Array.isArray(raw.pricing.overrides)) {
+      for (const [k, v] of Object.entries(raw.pricing.overrides)) {
+        if (!k || !v || typeof v !== 'object') continue;
+        const inR = Number(v.inputPer1M);
+        const crR = Number(v.cacheReadPer1M);
+        const outR = Number(v.outputPer1M);
+        if (Number.isFinite(inR) && inR >= 0 && Number.isFinite(crR) && crR >= 0 && Number.isFinite(outR) && outR >= 0) {
+          cleanOverrides[String(k).slice(0, 120)] = {
+            inputPer1M: inR,
+            cacheReadPer1M: crR,
+            outputPer1M: outR,
+          };
+        }
+      }
+    }
+    out.pricing = {
+      includeFallback: raw.pricing.includeFallback !== false,
+      overrides: cleanOverrides,
+    };
+  }
+  if (raw.sharePrefs && typeof raw.sharePrefs === 'object' && !Array.isArray(raw.sharePrefs)) {
+    out.sharePrefs = {
+      handle: typeof raw.sharePrefs.handle === 'string' ? raw.sharePrefs.handle.slice(0, 36) : '',
+      theme: raw.sharePrefs.theme === 'light' ? 'light' : 'dark',
+      aspect: raw.sharePrefs.aspect === 'square' ? 'square' : 'landscape',
+    };
+  }
+  return out;
+}
+
+export function readSavedPrefs() {
+  try {
+    if (!fs.existsSync(PREFS_PATH)) return {};
+    const st = fs.statSync(PREFS_PATH);
+    if (st.size > MAX_PREFS_BYTES) return {};
+    const parsed = JSON.parse(fs.readFileSync(PREFS_PATH, 'utf8'));
+    return sanitizePrefs(parsed);
+  } catch {
+    return {};
+  }
+}
+
+export function writeSavedPrefs(prefs) {
+  const clean = sanitizePrefs(prefs);
+  const json = JSON.stringify(clean, null, 2);
+  if (Buffer.byteLength(json, 'utf8') > MAX_PREFS_BYTES) {
+    throw new Error('Preferences payload too large');
+  }
+  fs.mkdirSync(path.dirname(PREFS_PATH), { recursive: true });
+  const tmp = `${PREFS_PATH}.tmp-${process.pid}`;
+  fs.writeFileSync(tmp, json, 'utf8');
+  fs.renameSync(tmp, PREFS_PATH);
+  return clean;
+}
+
+export async function handleGetPreferences() {
+  const prefs = readSavedPrefs();
+  return {
+    content: [{ type: 'text', text: 'Loaded saved Token Usage preferences.' }],
+    structuredContent: { ok: true, prefs },
+  };
+}
+
+export async function handleSavePreferences(args = {}) {
+  try {
+    const saved = writeSavedPrefs(args.prefs || {});
+    return {
+      content: [{ type: 'text', text: 'Saved Token Usage preferences.' }],
+      structuredContent: { ok: true, prefs: saved },
+    };
+  } catch (err) {
+    return {
+      content: [{ type: 'text', text: `Failed saving preferences: ${err?.message || err}` }],
+      structuredContent: { ok: false, error: err?.message || String(err) },
+    };
+  }
+}
 
 const REPO_SLUG = 'tawfeekkamel/antigravity-token-usage';
 const RELEASE_BUNDLE_ASSET = 'token-usage-bundle.json.gz';
@@ -205,15 +298,18 @@ async function updateViaGitHubRaw(pluginDir, tag) {
 
 export async function handleOpenDashboard(args = {}) {
   const data = scanTokenUsage();
+  const savedPrefs = readSavedPrefs();
   const diskVersion = readDiskVersion();
   const reloadRequired = compareSemver(diskVersion, APP_VERSION) > 0;
   const summary = summarizeUsage(data, {
-    days: args.range === '7d' ? 7 : args.range === '30d' ? 30 : undefined,
+    range: args.range || 'all',
     includeLegacy: args.includeLegacy !== false,
     sessionType: args.sessionType || 'all',
     model: args.model,
     project: args.project,
     conversationId: args.conversationId,
+    pricingOverrides: savedPrefs?.pricing?.overrides || null,
+    includeFallbackPricing: savedPrefs?.pricing?.includeFallback !== false,
   });
   return {
     content: [{ type: 'text', text: summary.text }],
@@ -222,6 +318,7 @@ export async function handleOpenDashboard(args = {}) {
       version: APP_VERSION,
       diskVersion,
       reloadRequired,
+      savedPrefs,
       repoUrl: `https://github.com/${REPO_SLUG}`,
       initialFilters: {
         range: args.range || 'all',
@@ -237,6 +334,7 @@ export async function handleOpenDashboard(args = {}) {
 
 export async function handleRefresh() {
   const data = scanTokenUsage();
+  const savedPrefs = readSavedPrefs();
   const diskVersion = readDiskVersion();
   const reloadRequired = compareSemver(diskVersion, APP_VERSION) > 0;
   return {
@@ -246,6 +344,7 @@ export async function handleRefresh() {
       version: APP_VERSION,
       diskVersion,
       reloadRequired,
+      savedPrefs,
       repoUrl: `https://github.com/${REPO_SLUG}`,
     },
   };
@@ -436,7 +535,12 @@ export async function handleInstallUpdate(args = {}) {
 
 export async function handleGetSummary(args = {}) {
   const data = scanTokenUsage();
-  const summary = summarizeUsage(data, args);
+  const savedPrefs = readSavedPrefs();
+  const summary = summarizeUsage(data, {
+    ...args,
+    pricingOverrides: savedPrefs?.pricing?.overrides || null,
+    includeFallbackPricing: savedPrefs?.pricing?.includeFallback !== false,
+  });
   return {
     content: [{ type: 'text', text: summary.text }],
     structuredContent: {
@@ -559,8 +663,21 @@ export async function handleCopyToClipboard(args = {}) {
   }
 }
 
-// Entrypoint bootstrap (skipped when dynamically re-imported with ?hot=1)
-if (!IS_HOT_MODULE) {
+function isMainEntrypoint() {
+  if (IS_HOT_MODULE || !process.argv[1]) return false;
+  try {
+    const a = fs.realpathSync(process.argv[1]);
+    const b = fs.realpathSync(__filename);
+    return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
+  } catch {
+    const a = path.resolve(process.argv[1]);
+    const b = path.resolve(__filename);
+    return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
+  }
+}
+
+// Entrypoint bootstrap (skipped when imported by tests/scripts or dynamically re-imported with ?hot=1)
+if (isMainEntrypoint()) {
   let active = {
     APP_VERSION,
     ROUTER_API_VERSION,
@@ -573,6 +690,8 @@ if (!IS_HOT_MODULE) {
     handleGetSummary,
     handleSaveExportFile,
     handleCopyToClipboard,
+    handleGetPreferences,
+    handleSavePreferences,
   };
   let lastServedUiHash = active.readAppHtml().hash;
 
@@ -619,9 +738,9 @@ if (!IS_HOT_MODULE) {
         'Opens the live local Token Usage Dashboard scanning Antigravity SQLite conversation DBs, transcripts, and legacy .pb summaries.',
       inputSchema: {
         range: z
-          .enum(['all', '2026-H2', 'legacy', '30d', '7d'])
+          .union([z.enum(['all', '2026-H2', 'legacy', '30d', '7d']), z.string().regex(/^\d{4}$/)])
           .optional()
-          .describe('Initial time window filter'),
+          .describe('Initial time window filter (all, 2026-H2, legacy, 30d, 7d, or YYYY year)'),
         includeLegacy: z
           .boolean()
           .optional()
@@ -811,6 +930,39 @@ if (!IS_HOT_MODULE) {
     async (args = {}) => active.handleCopyToClipboard(args)
   );
 
+  // 3g. App-only persistent preferences (survives ephemeral sandboxed iframe reloads)
+  server.registerTool(
+    'get_preferences',
+    {
+      title: 'Get Preferences',
+      description: 'Loads persisted UI theme, chart layout, and custom pricing rate overrides from local plugin data.',
+      inputSchema: {},
+      _meta: {
+        ui: {
+          visibility: ['app'],
+        },
+      },
+    },
+    async () => active.handleGetPreferences()
+  );
+
+  server.registerTool(
+    'save_preferences',
+    {
+      title: 'Save Preferences',
+      description: 'Persists UI theme, chart layout, and custom pricing rate overrides to local plugin data.',
+      inputSchema: {
+        prefs: z.record(z.any()),
+      },
+      _meta: {
+        ui: {
+          visibility: ['app'],
+        },
+      },
+    },
+    async (args = {}) => active.handleSavePreferences(args)
+  );
+
   // 4. Text-only summary tool for quick model Q&A without opening the side pane
   server.registerTool(
     'get_token_usage_summary',
@@ -820,10 +972,14 @@ if (!IS_HOT_MODULE) {
         'Returns local Antigravity token usage totals and top models without opening the dashboard pane.',
       inputSchema: {
         days: z.number().int().positive().optional().describe('Limit to the last N days'),
+        range: z
+          .union([z.enum(['all', '2026-H2', 'legacy', '30d', '7d']), z.string().regex(/^\d{4}$/)])
+          .optional()
+          .describe('Optional time window range (all, 2026-H2, legacy, 30d, 7d, or YYYY)'),
         month: z.string().optional().describe('Limit to a specific month (YYYY-MM)'),
-        model: z.string().optional().describe('Filter to a specific model ID'),
+        model: z.string().optional().describe('Filter to a specific model ID or family substring'),
         project: z.string().optional().describe('Filter to a specific project/workspace name'),
-        conversationId: z.string().optional().describe('Filter to a specific conversation ID (and its subagents)'),
+        conversationId: z.string().optional().describe('Filter to a specific conversation ID (and its descendants)'),
         includeLegacy: z.boolean().optional().describe('Include legacy .pb estimates (default true)'),
         sessionType: z.enum(['all', 'main', 'sub']).optional().describe('Filter main vs subagents'),
       },

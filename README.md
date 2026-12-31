@@ -6,7 +6,7 @@
 
 **A 100% local, read-only token analytics dashboard built natively for [Google Antigravity](https://antigravity.google).**
 
-Inspect exact deduplicated token usage, **API-equivalent value & prompt-cache savings**, **1-click Share Cards / Antigravity Wrapped**, cache hit efficiency, thinking vs. visible output, subagent overhead, and project/conversation spend directly inside Antigravity's left sidebar and side pane — styled in **Stellar Glass** with **three switchable themes**.
+Inspect exact deduplicated token usage, **API-equivalent value & prompt-cache savings**, **1-click Share Cards / 2026 Antigravity Wrapped**, cache hit efficiency, thinking vs. visible output, subagent overhead, and project/conversation spend directly inside Antigravity's left sidebar and side pane — styled in **Stellar Glass** with **three switchable themes**.
 
 [![Local & Read-Only](https://img.shields.io/badge/privacy-100%25_local_%26_read--only-34D399?style=flat-square&labelColor=0B0E14)](#privacy--architecture)
 [![Node.js 22.5+](https://img.shields.io/badge/node-%3E%3D22.5.0-38BDF8?style=flat-square&labelColor=0B0E14)](#requirements)
@@ -15,9 +15,23 @@ Inspect exact deduplicated token usage, **API-equivalent value & prompt-cache sa
 
 <br />
 
-<img src="assets/screenshots/detailed-dark.png" alt="Antigravity Token Usage — Full Detailed Stellar Glass Dashboard" width="100%" />
+<img src="assets/demo-preview.gif" alt="Antigravity Token Usage — Stellar Glass Dashboard & 2026 Wrapped Preview" width="100%" />
 
 </div>
+
+---
+
+## 1-Click Share Card & 2026 Antigravity Wrapped
+
+Click **Share Card** in the header (available across all three themes) to render crisp 2× Retina PNG cards (`1200×675` Landscape or `1080×1080` Square, `Stellar Dark` or `Stellar Light`) 100% client-side on HTML5 `<canvas>` — no servers, no uploads, no external fonts.
+
+- **2026 Antigravity Wrapped & Active View:** Switch between your current filtered view and full **Year Wrapped** (monthly trend, peak day, longest streak, subagent share, and developer archetype badge like *Cache Grandmaster* or *Deep Thinker*).
+- **API-Equivalent Value & Prompt-Cache Savings:** See how much your prompt-cache hit rate saved against public API reference rates (with an in-app **Pricing Table & Overrides** modal).
+- **Privacy Mode ON by Default:** Project names, chat titles, and local paths stay hidden by default — export in one click via **Download PNG**, **Copy Image**, or **Copy Text Post** (powered by native OS helpers that work cleanly inside sandboxed iframes).
+
+<p align="center">
+  <img src="assets/screenshots/wrapped-2026.png" alt="2026 Antigravity Wrapped Share Card — Stellar Dark with Privacy Mode ON" width="100%" />
+</p>
 
 ---
 
@@ -43,7 +57,11 @@ Open the collapsible **Customize Charts** panel to toggle any widget (`KPI Summa
 </p>
 
 ### 3. Full Detailed — Power-User Telemetry Workbench (Dark & Light Sync)
-All global cross-filters, `Monthly`/`Daily` timeline modes (`All Tokens`, `Uncached + Out`, `Calls`), **Orbital Cache-Hit Dial**, side-by-side Project & Model leaderboards, and the searchable, sortable **Conversations Explorer** with per-session detail modals. Automatically syncs with Antigravity's **Dark** and **Light** host themes via `@modelcontextprotocol/ext-apps`.
+All global cross-filters, `Monthly`/`Daily` timeline modes (`All Tokens`, `Uncached + Out`, `Calls`), **Orbital Cache-Hit Dial**, side-by-side Project & Model leaderboards with API-equivalent cost breakdowns, and the searchable, sortable **Conversations Explorer** with per-session detail modals. Automatically syncs with Antigravity's **Dark** and **Light** host themes via `@modelcontextprotocol/ext-apps`.
+
+<p align="center">
+  <img src="assets/screenshots/detailed-dark.png" alt="Full Detailed Theme — Stellar Glass Dark Mode" width="100%" />
+</p>
 
 <p align="center">
   <img src="assets/screenshots/detailed-light.png" alt="Full Detailed Theme — Native Light Mode Adaptation" width="100%" />
@@ -54,13 +72,13 @@ All global cross-filters, `Monthly`/`Daily` timeline modes (`All Tokens`, `Uncac
 ## Key Capabilities
 
 - **Offline API-Equivalent Value & Prompt-Cache Savings:** Computes estimated public-API value (`Est. API-equiv.`) and dollars saved by prompt caching across Gemini, Claude, OpenAI, and fallback/legacy models using a built-in offline rate table (`pricing.mjs`) — with a **Pricing Table & Overrides** modal to inspect assumptions, toggle fallback rates, or set custom local $/1M rates. *(For comparison only — does not reflect actual Antigravity subscription billing.)*
-- **1-Click Share Card & "Antigravity Wrapped":** Click **Share Card** in the header (available on all three themes) to render crisp 2× PNG cards (`1200×675` Landscape or `1080×1080` Square, `Stellar Dark` or `Stellar Light`) purely client-side on HTML5 `<canvas>`. Switch between your **Active View** and **Year Wrapped** (longest streak, peak day, subagent share, and developer archetype badge), with **Privacy Mode ON by default** (hiding project & chat names), **Download PNG**, **Copy Image**, and **Copy Text Post**.
+- **1-Click Share Card & "Antigravity Wrapped":** Render crisp 2× PNG cards (`1200×675` Landscape or `1080×1080` Square, `Stellar Dark` or `Stellar Light`) purely client-side on HTML5 `<canvas>`, with **Privacy Mode ON by default**, **Download PNG**, **Copy Image**, and **Copy Text Post**.
 - **Native Sidebar & Side Pane App:** Adds a **Token Usage** entry to Antigravity's left sidebar (`global`) and side pane **`+`** menu (`aux_pane`), scaling smoothly from full-page analytics down to narrow side panes.
 - **Exact Deduplicated Telemetry:** Reads per-call `input_tokens`, `cache_read_tokens`, `output_tokens`, and **thinking vs. visible output** tokens from `conversations/*.db`, deduplicating forked sessions by API response ID so usage is never double-counted.
 - **Automatic `transcript.jsonl` Fallback:** If a session has no `.db` file (or if Antigravity changes its internal `.db` schema), the scanner falls back automatically to plain-text `brain/<id>/.system_generated/logs/transcript.jsonl`.
 - **Optional Legacy `.pb` Estimates:** Pre-June-2026 `.pb` files are encrypted and never decrypted; the plugin reads only their public titles, dates, and step counts from `conversation_summaries.db` to offer an optional, clearly badged (`Est.`) calibrated estimate that can be toggled on or off anytime.
 - **Interactive Cross-Filtering & CSV Export:** Filter by project, individual conversation (`Focus`), time range, session type (`Main` vs. `Subagents`), model, or click any period in the timeline—then export the active view (including `est_api_cost_usd` and `est_cache_savings_usd`) to CSV in one click.
-- **Live Refresh & Opt-In Updates:** Click **Refresh Live** to re-scan on demand, or click **Check Updates → Update Now** to pull the latest release via `git pull --ff-only` or a SHA-256-verified GitHub Release bundle (zero background polling).
+- **Live Refresh & Opt-In Updates:** Click **Refresh Live** to re-scan on demand, or click **Check Updates → Update Now** to pull the latest release via `git pull --ff-only` or a SHA-256-verified GitHub Release bundle with zero-downtime hot-reload (zero background polling).
 
 ---
 
@@ -88,23 +106,41 @@ Designed to stay **100% local, private, and featherweight** inside your editor:
 
 ## Installation
 
-### macOS / Linux
+Install the latest release in one copy-paste command — **no Git or `npm install` required** (inspectable download from [GitHub Releases](https://github.com/tawfeekkamel/antigravity-token-usage/releases/latest)):
 
+### macOS / Linux (1-Line Install)
+
+```bash
+TAG=$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/tawfeekkamel/antigravity-token-usage/releases/latest | sed 's|.*/||') && mkdir -p ~/.gemini/config/plugins/token-usage && curl -fsSL "https://github.com/tawfeekkamel/antigravity-token-usage/releases/download/${TAG}/antigravity-token-usage-${TAG}.zip" -o /tmp/antigravity-token-usage.zip && unzip -oq /tmp/antigravity-token-usage.zip -d ~/.gemini/config/plugins/token-usage && rm -f /tmp/antigravity-token-usage.zip
+```
+
+### Windows PowerShell (1-Line Install)
+
+```powershell
+$d="$env:USERPROFILE\.gemini\config\plugins\token-usage"; $z="$env:TEMP\antigravity-token-usage.zip"; $u=(Invoke-RestMethod "https://api.github.com/repos/tawfeekkamel/antigravity-token-usage/releases/latest").assets | Where-Object name -like "*.zip" | Select-Object -First 1 -ExpandProperty browser_download_url; Invoke-WebRequest $u -OutFile $z; New-Item -ItemType Directory -Force $d | Out-Null; Expand-Archive $z -DestinationPath $d -Force; Remove-Item $z
+```
+
+### Alternative: `git clone` or Manual Zip
+
+<details>
+<summary>Install via Git or Manual Zip Download</summary>
+
+**macOS / Linux (`git clone`):**
 ```bash
 git clone https://github.com/tawfeekkamel/antigravity-token-usage.git ~/.gemini/config/plugins/token-usage
 ```
 
-### Windows (PowerShell)
-
+**Windows PowerShell (`git clone`):**
 ```powershell
 git clone https://github.com/tawfeekkamel/antigravity-token-usage.git "$env:USERPROFILE\.gemini\config\plugins\token-usage"
 ```
 
-### Manual Zip Download (No Git Required)
-
-Download the latest `antigravity-token-usage-v*.zip` from [GitHub Releases](https://github.com/tawfeekkamel/antigravity-token-usage/releases/latest) and extract it to `~/.gemini/config/plugins/token-usage` (or `%USERPROFILE%\.gemini\config\plugins\token-usage` on Windows).
+**Manual Zip Download:**
+Download the latest `antigravity-token-usage-v*.zip` from [GitHub Releases](https://github.com/tawfeekkamel/antigravity-token-usage/releases/latest) and extract its contents directly into `~/.gemini/config/plugins/token-usage` (or `%USERPROFILE%\.gemini\config\plugins\token-usage` on Windows).
 
 *(Alternatively, clone anywhere and run `agy plugin install ./antigravity-token-usage`.)*
+
+</details>
 
 Antigravity automatically discovers plugins in `~/.gemini/config/plugins/`. If the sidebar or **Plugins** page hasn't picked up the new folder yet, refresh the UI or restart Antigravity.
 
@@ -114,7 +150,7 @@ Antigravity automatically discovers plugins in `~/.gemini/config/plugins/`. If t
 
 1. Open **Token Usage** in Antigravity and click **Check Updates** in the top-right header.
 2. When a newer release is found, click **Update Now** — the plugin updates itself automatically via `git pull --ff-only` (for git installs) or a single SHA-256-verified GitHub Release bundle asset (for zip installs).
-3. Close and reopen the **Token Usage** tab (or restart `token-usage_token-usage` in **MCP Servers** settings) to load the new version.
+3. The plugin hot-reloads its server module automatically via `reload_plugin` (no stdio drop required), or you can close and reopen the **Token Usage** tab to refresh the UI bundle.
 
 ---
 
@@ -133,11 +169,16 @@ Antigravity automatically discovers plugins in `~/.gemini/config/plugins/`. If t
 
 | Tool | Visibility | Description |
 | :--- | :--- | :--- |
-| `open_token_dashboard` | Model + App (`global` & `aux_pane`) | Scans local logs and opens/updates the interactive dashboard UI. |
-| `refresh_token_usage` | App-only | Triggered by **Refresh Live** to re-scan local logs on demand. |
+| `open_token_dashboard` | Model + App (`global` & `aux_pane`) | Scans local Antigravity SQLite DBs, transcripts, and legacy summaries and opens/updates the interactive dashboard UI. |
+| `refresh_token_usage` | App-only | Triggered by **Refresh Live** to re-scan local conversation databases and transcripts on demand. |
 | `check_for_updates` | App-only | Opt-in check against GitHub Releases when you click **Check Updates**. |
-| `install_update` | App-only | Downloads and installs the latest release when you click **Update Now**. |
-| `get_token_usage_summary` | Model | Returns concise token usage totals and top models directly in chat. |
+| `install_update` | App-only | Downloads and installs the latest release into the plugin directory when you click **Update Now**. |
+| `reload_plugin` | App-only | Zero-downtime hot-reload that imports the updated server module from disk without dropping the active MCP stdio connection. |
+| `save_export_file` | App-only | Saves Share Card PNGs or CSV exports directly to your `Downloads` folder (bypasses sandboxed iframe download blocks). |
+| `copy_to_clipboard` | App-only | Copies Share Card PNGs or summary text posts directly to the local OS clipboard (bypasses sandboxed iframe clipboard blocks). |
+| `get_preferences` | App-only | Loads persisted UI theme, chart layout, and custom pricing rate overrides from local plugin data. |
+| `save_preferences` | App-only | Persists UI theme, chart layout, and custom pricing rate overrides to local plugin data (`prefs.json`). |
+| `get_token_usage_summary` | Model | Returns concise token usage totals and top models directly in chat without opening the dashboard pane. |
 
 ---
 
@@ -145,9 +186,9 @@ Antigravity automatically discovers plugins in `~/.gemini/config/plugins/`. If t
 
 All scanning is strictly local under your user home directory (`os.homedir()`):
 
-1. `~/.gemini/antigravity/conversations/*.db` & `~/.gemini/antigravity-cli/conversations/*.db` *(exact usage + thinking tokens)*
-2. `~/.gemini/antigravity/brain/<id>/.system_generated/logs/transcript.jsonl` *(automatic plain-text fallback)*
-3. `~/.gemini/antigravity/conversation_summaries.db` *(titles, parent/subagent metadata, and optional legacy `.pb` step-count estimates)*
+1. `~/.gemini/antigravity/conversations/*.db` & `~/.gemini/antigravity-cli/conversations/*.db` *(exact usage, `steps.metadata` checkpoints, `parent_references` fork lineage, `trajectory_meta`, and thinking tokens)*
+2. `~/.gemini/antigravity/brain/<id>/.system_generated/logs/transcript.jsonl` & `~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript.jsonl` *(automatic plain-text fallback)*
+3. `~/.gemini/antigravity/conversation_summaries.db` & `~/.gemini/antigravity-cli/conversation_summaries.db` *(titles, parent/subagent `nesting_depth` metadata, workspace/project links, and optional legacy `.pb` step-count estimates)*
 
 ---
 
@@ -165,3 +206,7 @@ npm run build
 ## License
 
 [MIT](LICENSE)
+
+---
+
+**Author & Custom MCP Apps:** Built by [Tawfeek Kamel](https://github.com/tawfeekkamel) — **Antigravity Token Usage** is 100% free, local, ad-free, and MIT-licensed forever. Need a custom Google Antigravity plugin, internal MCP App, or developer-tooling integration? Reach out via [GitHub](https://github.com/tawfeekkamel).

@@ -1,6 +1,6 @@
 // 100% client-side HTML5 Canvas 2D Share Card & "Antigravity Wrapped" generator (2x DPR).
 
-import { computeTokenCost, fmtUsd } from '../pricing.mjs';
+import { computeBucketCost, fmtUsd } from '../pricing.mjs';
 
 const SANS = 'system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif';
 const MONO = 'ui-monospace,SFMono-Regular,Menlo,Consolas,monospace';
@@ -46,14 +46,16 @@ export function computeShareStats(data, buckets, opts = {}) {
   }
 
   let inp = 0, cr = 0, out = 0, think = 0, steps = 0, exactTot = 0, estTot = 0, mainTok = 0, subTok = 0;
+  let exactIn = 0, exactCr = 0, exactOut = 0, exactThink = 0;
   let estApiCost = 0, cacheSavings = 0, costWithoutCache = 0, hasFallbackPricing = false;
   const dayMap = {}, monthMap = {}, modelMap = {}, projMap = {}, convIds = new Set();
   const pOpts = { overrides: pricingOverrides, includeFallback: includeFallbackPricing };
 
-  for (const [ci, day, model, bIn, bCr, bOut, bThink, bSteps] of scoped) {
+  for (const b of scoped) {
+    const [ci, day, model, bIn, bCr, bOut, bThink, bSteps] = b;
     const c = data?.convs?.[ci], tot = bIn + bCr + bOut;
     inp += bIn; cr += bCr; out += bOut; think += bThink; steps += bSteps;
-    const cost = computeTokenCost(model, bIn, bCr, bOut, bThink, pOpts);
+    const cost = computeBucketCost(b, pOpts);
     estApiCost += cost.estimatedApiCost;
     cacheSavings += cost.cacheSavings;
     costWithoutCache += cost.costWithoutCache;
@@ -67,7 +69,12 @@ export function computeShareStats(data, buckets, opts = {}) {
     }
     if (c) {
       convIds.add(c[0]);
-      if (c[11] === 1) estTot += tot; else exactTot += tot;
+      if (c[11] === 1) {
+        estTot += tot;
+      } else {
+        exactTot += tot;
+        exactIn += bIn; exactCr += bCr; exactOut += bOut; exactThink += bThink;
+      }
       if (c[2] === 1) subTok += tot; else mainTok += tot;
       const p = c[12] || 'No Project / General';
       projMap[p] = (projMap[p] || 0) + tot;
@@ -75,8 +82,14 @@ export function computeShareStats(data, buckets, opts = {}) {
   }
 
   const totalIn = inp + cr, total = totalIn + out;
-  const hitNum = totalIn > 0 ? (cr / totalIn) * 100 : 0;
-  const thinkNum = out > 0 ? (think / out) * 100 : 0;
+  // Compute Cache Hit % and Thinking % strictly on exact tokens when exact data exists (matching backend summarizeUsage)
+  const useExactRates = exactTot > 0;
+  const rateIn = useExactRates ? exactIn : inp;
+  const rateCr = useExactRates ? exactCr : cr;
+  const rateOut = useExactRates ? exactOut : out;
+  const rateThink = useExactRates ? exactThink : think;
+  const hitNum = rateIn + rateCr > 0 ? (rateCr / (rateIn + rateCr)) * 100 : 0;
+  const thinkNum = rateOut > 0 ? (rateThink / rateOut) * 100 : 0;
   const subagentPct = total > 0 ? (subTok / total) * 100 : 0;
   const savingsPct = costWithoutCache > 0 ? (cacheSavings / costWithoutCache) * 100 : 0;
   const days = Object.keys(dayMap).sort();
@@ -85,7 +98,8 @@ export function computeShareStats(data, buckets, opts = {}) {
 
   const topM = Object.entries(modelMap).sort((a, b) => b[1] - a[1])[0];
   const projs = Object.entries(projMap).sort((a, b) => b[1] - a[1]);
-  const projCount = projs.filter(([k]) => k !== 'No Project / General').length || projs.length;
+  const realProjs = projs.filter(([k]) => k !== 'No Project / General');
+  const projCount = realProjs.length;
   const months = Object.keys(monthMap).sort();
   let series = [], seriesUnit = 'day';
   if (mode === 'wrapped' && year) {
@@ -107,11 +121,12 @@ export function computeShareStats(data, buckets, opts = {}) {
 
   const s = {
     isEmpty: total <= 0, mode, year, dateSpan, inp, cr, out, think, visibleOut: Math.max(0, out - think),
+    exactIn, exactCr, exactOut, exactThink,
     steps, totalIn, total, exactTot, estTot, includesLegacy: estTot > 0, mainTok, subTok, subagentPct,
     hitNum, hitPct: hitNum.toFixed(1), thinkNum, thinkPct: thinkNum.toFixed(1),
     estApiCost, cacheSavings, costWithoutCache, savingsPct, hasFallbackPricing,
     activeDays: days.length, longestStreak: longestStreak(days), peakDay, sessionCount: convIds.size,
-    topModel: topM ? prettyM(topM[0]) : '—', topProject: projs[0]?.[0] || '—', projectsTouched: projCount, series, seriesUnit,
+    topModel: topM ? prettyM(topM[0]) : '—', topProject: realProjs[0]?.[0] || '—', projectsTouched: projCount, series, seriesUnit,
   };
   s.archetype = archetype(s);
   return s;
