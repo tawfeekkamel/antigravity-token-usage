@@ -11,6 +11,7 @@ Inspect exact deduplicated token usage, **API-equivalent value & prompt-cache sa
 [![Local & Read-Only](https://img.shields.io/badge/privacy-100%25_local_%26_read--only-34D399?style=flat-square&labelColor=0B0E14)](#privacy--architecture)
 [![Node.js 22.5+](https://img.shields.io/badge/node-%3E%3D22.5.0-38BDF8?style=flat-square&labelColor=0B0E14)](#requirements)
 [![Zero Install](https://img.shields.io/badge/setup-zero_npm_install-A78BFA?style=flat-square&labelColor=0B0E14)](#installation)
+[![Glama MCP](https://img.shields.io/badge/Glama-MCP_Server-38BDF8?style=flat-square&labelColor=0B0E14)](https://glama.ai/mcp/servers/tawfeekkamel/antigravity-token-usage)
 [![License: MIT](https://img.shields.io/badge/license-MIT-F472B6?style=flat-square&labelColor=0B0E14)](LICENSE)
 
 <br />
