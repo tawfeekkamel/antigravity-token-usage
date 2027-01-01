@@ -54,7 +54,10 @@ const html = template.replace('/*__APP_BUNDLE__*/', () => uiJs);
 // Verify the embedded script parses cleanly
 const sIdx = html.indexOf('<script>');
 const eIdx = html.lastIndexOf('</script>');
-new Function(html.slice(sIdx + 8, eIdx));
+if (sIdx === -1 || eIdx <= sIdx) {
+  throw new Error('Embedded <script> block missing in dist/app.html');
+}
+await esbuild.transform(html.slice(sIdx + 8, eIdx), { loader: 'js', target: 'es2020' });
 
 const htmlOut = path.join(distDir, 'app.html');
 fs.writeFileSync(htmlOut, html, 'utf8');
@@ -65,7 +68,7 @@ const serverOut = path.join(distDir, 'server.mjs');
 await esbuild.build({
   entryPoints: [path.join(__dirname, 'server.mjs')],
   bundle: true,
-  minify: true,
+  minify: false,
   platform: 'node',
   format: 'esm',
   target: ['node22'],

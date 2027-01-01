@@ -19,7 +19,7 @@ const PLUGIN_ROOT = fs.existsSync(path.join(__dirname, 'plugin.json'))
   ? __dirname
   : path.resolve(__dirname, '..');
 
-export const APP_VERSION = '1.4.2';
+export const APP_VERSION = '1.4.3';
 export const ROUTER_API_VERSION = 3;
 
 const PLUGIN_DATA_DIR =

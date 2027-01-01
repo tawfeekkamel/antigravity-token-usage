@@ -796,8 +796,8 @@ function applyData(payload) {
     autoReloadNotifiedVersion = payload.diskVersion;
     triggerAutoReloadFn({
       targetVersion: payload.diskVersion,
-      currentVersion: payload.version || '1.4.2',
-      titleHtml: `<strong style="color:var(--accent);">Update v${esc(payload.diskVersion)} is already installed on disk</strong> <span class="label-muted">(running v${esc(payload.version || '1.4.2')})</span>`,
+      currentVersion: payload.version || '1.4.3',
+      titleHtml: `<strong style="color:var(--accent);">Update v${esc(payload.diskVersion)} is already installed on disk</strong> <span class="label-muted">(running v${esc(payload.version || '1.4.3')})</span>`,
       releaseUrl: `${payload.repoUrl || 'https://github.com/tawfeekkamel/antigravity-token-usage'}/releases`,
     });
   }
@@ -3393,7 +3393,7 @@ function initStaticControls(app) {
         const pendingVer = info.pendingVersion || info.diskVersion || info.latestVersion || 'latest';
         triggerAutoReloadFn({
           targetVersion: pendingVer,
-          currentVersion: info.currentVersion || '1.4.2',
+          currentVersion: info.currentVersion || '1.4.3',
           titleHtml: `<strong style="color:var(--accent);">Update v${esc(pendingVer)} is already installed</strong> <span class="label-muted">(running v${esc(info.currentVersion)})</span>`,
           releaseUrl: relUrl,
         });
@@ -3428,7 +3428,7 @@ function initStaticControls(app) {
             document.getElementById('versionBadge').textContent = `v${ver}`;
             triggerAutoReloadFn({
               targetVersion: ver,
-              currentVersion: info.currentVersion || '1.4.2',
+              currentVersion: info.currentVersion || '1.4.3',
               titleHtml: `<strong style="color:var(--success);">Updated to v${esc(ver)}!</strong> <span class="label-muted">(via ${esc(up.method || 'auto')})</span>`,
               releaseUrl: relUrl,
             });
@@ -3443,7 +3443,7 @@ function initStaticControls(app) {
       } else {
         banner.style.borderColor = 'var(--success)';
         banner.innerHTML = `
-          <div><strong style="color:var(--success);">Up to date</strong> <span class="label-muted">(v${esc(info.currentVersion || '1.4.2')} is the latest release)</span></div>
+          <div><strong style="color:var(--success);">Up to date</strong> <span class="label-muted">(v${esc(info.currentVersion || '1.4.3')} is the latest release)</span></div>
           <div style="display:flex;gap:6px;align-items:center;">
             <button id="openRelBtn" class="btn">Releases</button>
             <button id="closeBannerBtn" class="btn">&times;</button>
@@ -3506,7 +3506,7 @@ function setLoadingState(message, isError = false) {
 }
 
 // Connect via MCP Apps SDK
-const app = new App({ name: 'Token Usage', version: '1.4.2' }, {});
+const app = new App({ name: 'Token Usage', version: '1.4.3' }, {});
 initStaticControls(app);
 
 app.ontoolinput = () => {
